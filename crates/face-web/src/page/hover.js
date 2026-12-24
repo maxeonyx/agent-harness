@@ -1,5 +1,5 @@
-import { $, ago, capital, el, gist, homePath, kTokens, windowSize } from "./base.js";
-import { byId, cardStatus, graph, inputOf, isDone, look, mandateOf, parentOf, trailOf } from "./map.js";
+import { $, ago, capital, el, homePath, kTokens, purpose, windowSize } from "./base.js";
+import { byId, cardStatus, graph, inputOf, isDone, look, mandateOf, parentOf, trailOf, waitsOnKids } from "./map.js";
 import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
 import { actionButton, actionsKey, actionsOf, callActionsOf } from "./actions.js";
@@ -99,16 +99,14 @@ function drawTip() {
     const c = call = callOf(n), w = n.work;
     lines.push(el("b", null, [c.name, c.tool].filter(Boolean).join(": ")), el("div", "now", c.made ? `Started ${ago(c.made)} ago` : !w.ended ? "Running" : `${w.failed ? "Failed" : w.stopped ? "Stopped" : "Finished"} ${ago(w.ended)} ago`));
     if (c.owner === "max" && c.passed) lines.push(el("div", null, `Passed to you by ${byId[c.passed.by]?.name || "an agent"}: ${c.passed.why}`));
-    // Its input, read when it is first shown.
-    const input = inputOf(c.id);
-    if (input.text === undefined) input.ready.then(() => { if (input.text !== undefined && tipFor && !tip.hidden) fillTip(); });
-    const said = input.text === undefined ? "" : gist(input.text);
+    const said = purpose(textOf(inputOf(c.id)));
     if (said) lines.push(el("div", "m", said));
   } else {
     t = byId[id];
     if (!t) return hideTip();
     const fc = t.fold;
-    lines.push(el("b", null, t.name), el("div", "now", fc ? cardStatus(fc) : trouble(t) || look(t).text));
+    const doing = !fc && t.waiting?.kind === "calls" && !waitsOnKids(t) ? purpose(textOf(inputOf(t.waiting.calls[0].id))) : "";
+    lines.push(el("b", null, t.name), el("div", "now", fc ? cardStatus(fc) : trouble(t) || [look(t).text, doing].filter(Boolean).join(": ")));
     // What it is, each fact a word or two of its own; where it works, as a path.
     const place = t.workdir;
     const mode = t.mode === "user-facing" ? "chat" : t.mode === "standing" ? "standing" : null;
@@ -119,10 +117,8 @@ function drawTip() {
       fc && fc.tasks > 1 && `${fc.tasks} tasks`, t.tokens && !isDone(t) && `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context`].filter(Boolean);
     if (facts.length) { const f = el("div", "facts"); f.append(...facts.map((x) => el("span", null, x))); lines.push(f); }
     if (place) { const d = el("div", "place"); d.append(el("code", null, homePath(place))); lines.push(d); }
-    // Its mandate, read when it is first shown.
-    const mandate = !fc && mandateOf(t.id);
-    if (mandate && mandate.text === undefined) mandate.ready.then(() => { if (mandate.text !== undefined && tipFor && !tip.hidden) fillTip(); });
-    if (mandate?.text) lines.push(el("div", "m", mandate.text.slice(0, 240)));
+    const mandate = fc ? "" : textOf(mandateOf(t.id));
+    if (mandate) lines.push(el("div", "m", mandate.slice(0, 240)));
     // How its present context began, and when.
     const leg = legs.length > 1 && !fc && legs.at(-1);
     if (leg) lines.push(el("div", "leg", `${BEGAN[leg.began] || leg.began} ${ago(leg.at)} ago`));
@@ -136,6 +132,11 @@ function drawTip() {
   while (words.children.length > lines.length) words.lastChild.remove();
   fillFoot(t, call);
   tip.hidden = false;
+}
+// The text of `read` (`textAt`), which fills the card again once it comes.
+function textOf(read) {
+  if (read.text === undefined) read.ready.then(() => { if (read.text !== undefined && tipFor && !tip.hidden) fillTip(); });
+  return read.text ?? "";
 }
 const BEGAN = { start: "Started", carry: "Compacted", join: "Took in results", version: "Went back" };
 // A chip's call, as whoever holds it now has it: a task's background

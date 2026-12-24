@@ -1,46 +1,78 @@
-//! Finding a chat by what was said in it: `/find?q=<words>`, read off the
-//! fold like a context, through the [`Index`] the brain's `history` set
-//! searches too. And finding words in one chat, `/find/TASK?q=<words>`:
-//! everywhere in what its log draws ([`Log`]), contexts its compactions
-//! replaced and folded tool calls included ([`places`]).
+//! Finding a chat by its name or by what was said in it: `/find?q=<words>`,
+//! read off the fold like a context, through the [`Index`] the brain's
+//! `history` set searches too. And finding words in one chat,
+//! `/find/TASK?q=<words>`: everywhere in what its log draws ([`Log`]),
+//! contexts its compactions replaced and folded tool calls included
+//! ([`places`]).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 
 use harness_core::context::{Entry, EntryId, Role};
-use harness_core::id::ValueId;
-use harness_program::history::{Index, Log, OwnWords};
+use harness_core::id::{TaskId, Timestamp, ValueId};
+use harness_core::state::{State, Waiting};
+use harness_program::history::{Index, LIMIT, Log};
 use harness_program::letters::bare;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde_json::{Value, json};
 
-/// The chats of `tasks` (each with its own entries) whose words hold
-/// `query`, newest first: each with how many of its entries match and a
-/// snippet of the newest.
+/// The chats `query` finds: those `folded` away (each by its fold's root,
+/// whose tab holds no row of it) that are named so, then those whose words
+/// hold it, each with how many of its entries do and a snippet of the
+/// newest. Of either, Max's own come first, then the latest.
 pub fn find(
     index: &Index,
-    tasks: OwnWords,
+    state: &State,
+    folded: &BTreeMap<TaskId, TaskId>,
     query: &str,
     read: &dyn Fn(ValueId) -> Option<Vec<u8>>,
 ) -> Value {
-    let hits = index.chats(tasks, query, read);
-    Value::Array(
-        hits.into_iter()
-            .map(|hit| {
-                let snippet = index.snippet(&hit, read);
-                json!({
-                    "task": hit.task.to_string(),
-                    "entry": hit.entry.map(|e| e.to_string()),
-                    "snippet": {
-                        "before": snippet.before,
-                        "match": snippet.matched,
-                        "after": snippet.after,
-                    },
-                    "hits": hit.hits,
-                })
-            })
-            .collect(),
-    )
+    let query = bare(query.trim());
+    if query.is_empty() {
+        return json!([]);
+    }
+    let others = |task: TaskId| state.owner(task).is_some();
+    let hit = |task: TaskId, at: Option<Timestamp>| {
+        json!({
+            "task": task.to_string(),
+            "name": state.task(task).map(|t| &t.name),
+            "folded": folded.get(&task).map(|root| root.to_string()),
+            "at": at.map(|at| at.0),
+        })
+    };
+
+    let mut named: Vec<(TaskId, Timestamp)> = (folded.iter())
+        .filter(|(task, root)| task != root)
+        .filter(|(task, _)| (state.task(**task)).is_some_and(|t| bare(&t.name).contains(&query)))
+        .filter_map(|(task, _)| match state.waiting_on(*task)? {
+            Waiting::Done { since } => Some((*task, since)),
+            _ => None,
+        })
+        .collect();
+    named.sort_by_key(|&(task, ended)| (others(task), Reverse(ended)));
+    named.truncate(LIMIT);
+
+    let mut said = index.chats(state, &query, read);
+    said.sort_by_key(|hit| others(hit.task));
+    said.truncate(LIMIT);
+
+    let named = named
+        .into_iter()
+        .map(|(task, ended)| hit(task, Some(ended)));
+    let said = said.into_iter().map(|h| {
+        let snippet = index.snippet(&h, read);
+        let mut hit = hit(h.task, h.said);
+        hit["entry"] = json!(h.entry.map(|e| e.to_string()));
+        hit["hits"] = json!(h.hits);
+        hit["snippet"] = json!({
+            "before": snippet.before,
+            "match": snippet.matched,
+            "after": snippet.after,
+        });
+        hit
+    });
+    named.chain(said).collect()
 }
 
 /// The longest value a call returned that the page draws in place of the cut

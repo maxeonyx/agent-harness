@@ -696,23 +696,12 @@ impl<S: Source> Face<S> {
             "/dictation" => self.dictate(stream, &request),
             "/find" => {
                 let query = find::decode(request.query("q").unwrap_or(""));
-                let tasks = history::own_entries(&self.read().clone());
-                let mut found = find::find(&self.wiring.index, tasks, &query, &|id| {
+                let shown = self.show().clone();
+                let folded = shown.map(|s| s.folds.of.clone()).unwrap_or_default();
+                let state = self.read().clone();
+                let found = find::find(&self.wiring.index, &state, &folded, &query, &|id| {
                     self.source.value(id)
                 });
-                // A chat folded away is found through its folded root,
-                // and named here, since its tab holds no row of it.
-                if let (Some(shown), Value::Array(hits)) = (self.show().clone(), &mut found) {
-                    let state = self.read();
-                    for hit in hits {
-                        let task = hit["task"].as_str().and_then(|t| t.parse::<TaskId>().ok());
-                        let Some(root) = task.and_then(|t| shown.folds.of.get(&t)) else {
-                            continue;
-                        };
-                        hit["folded"] = json!(root.to_string());
-                        hit["name"] = json!(task.and_then(|t| state.task(t)).map(|t| &t.name));
-                    }
-                }
                 http::respond(
                     &mut stream,
                     "application/json",

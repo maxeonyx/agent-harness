@@ -251,7 +251,7 @@ export function successor(id, tasks = view.tasks, get = row) {
   }
   return id;
 }
-const ancestry = (t) => { const out = []; for (let p = parentOf(t); p && byId[p] && out.length < 50; p = parentOf(byId[p])) out.unshift(byId[p]); return out; };
+export const ancestry = (t) => { const out = []; for (let p = parentOf(t); p && byId[p] && out.length < 50; p = parentOf(byId[p])) out.unshift(byId[p]); return out; };
 // What pauses a task: itself, or the nearest paused task above it.
 export const heldBy = (t) => !t.pause ? null : t.pause.by === t.id ? t : ancestry(t).find((a) => a.id === t.pause.by) || null;
 
@@ -302,7 +302,7 @@ function index() {
 // The background work a task holds now: its own, and what was passed to it.
 const held = (t) => index().by.get(t.id) ?? [];
 // Waiting on its children: on a spawn, or a `wait` on one.
-const waitsOnKids = (t) => t.waiting?.kind === "calls" && t.waiting.calls.some((c) => c.children?.length);
+export const waitsOnKids = (t) => t.waiting?.kind === "calls" && t.waiting.calls.some((c) => c.children?.length);
 // How a finished task shows, whoever started it: done green, failed red,
 // abandoned grey.
 const ended = (t) => ({ failed: "failed", result: "done" }[t.outcome?.kind]) || "ended";

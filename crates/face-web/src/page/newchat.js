@@ -1,5 +1,5 @@
-import { $, bare, capital, el, getJson, panel } from "./base.js";
-import { byId, view } from "./map.js";
+import { $, bare, capital, dated, el, getJson, panel } from "./base.js";
+import { ancestry, byId, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
 import { closeFind, closeMix, closeNode, findHere, go, NEW, openId, start } from "./card.js";
@@ -85,11 +85,12 @@ export const startFork = (t, text, files, after) => start({ name: nameFrom(saidI
 
 // ─── Finding a chat ────────────────────────────────────────────────────────
 // Ctrl+K, /, or the find button: the chats he may mean are listed under the
-// box, each with what matched, and stay lit on the map while the rest fades.
-// Those named so are listed at once, newest first; a search of all that was
-// said takes seconds, and what it finds, newest first too, is listed beneath
-// them, a chat's match in its words a row of its own, so that no row he has
-// seen moves or changes what it opens. Enter or a click opens one, at the
+// box, each with whose it is, when, and what matched, and stay lit on the map
+// while the rest fades. Those named so are listed at once; a search of all
+// that was said takes seconds, and what it finds is listed beneath them, a
+// chat's match in its words a row of its own, so that no row he has seen
+// moves or changes what it opens. In each part his own chats come before the
+// agents', then the latest first. Enter or a click opens one, at the
 // match; the arrows choose; Esc lets it go. The words are searched by the face
 // (`/find`), which holds every context; the page holds only the open one.
 const findEl = $("#find"), foundEl = $("#found"), noteEl = el("div", "none");
@@ -106,7 +107,9 @@ findEl.addEventListener("input", () => {
   hits = []; found = new Set();
   foundEl.replaceChildren(noteEl);
   foundEl.hidden = !q;
-  addFound(q ? view.tasks.filter((t) => bare(t.name).includes(q)).map((t) => ({ task: t.id })) : []);
+  const named = q ? view.tasks.filter((t) => bare(t.name).includes(q)) : [];
+  addFound(named.map((t) => ({ task: t.id, at: t.waiting?.since ?? t.created.at, his: !t.owner }))
+    .sort((a, b) => Number(b.his) - Number(a.his) || b.at - a.at));
   noteEl.textContent = "Searching what was said…";
   noteEl.hidden = false;
   if (!q) return;
@@ -122,17 +125,20 @@ findEl.addEventListener("input", () => {
 });
 // `more` listed under what is.
 function addFound(more) {
-  // A task folded away (`folded`, its fold's root) matches through its fold.
-  const seq = (h) => byId[h.task]?.created.seq ?? byId[h.folded]?.created.seq ?? -1;
-  more = more.filter((h) => byId[h.task] || byId[h.folded]).sort((a, b) => seq(b) - seq(a));
+  // A task folded away (`folded`, its fold's root) is found through its fold.
+  more = more.filter((h) => byId[h.task] || byId[h.folded]);
   const from = hits.length;
   hits.push(...more);
   for (const h of more) { found.add(h.task); if (h.folded) found.add(h.folded); }
   noteEl.before(...more.map((h, i) => {
     const row = el("button", "hit");
     row.type = "button";
-    row.append(el("span", "name", byId[h.task]?.name ?? h.name));
-    if (h.hits > 1) row.append(el("span", "count", `${h.hits} places`));
+    const of = byId[h.task] ? ancestry(byId[h.task])[0] : ancestry(byId[h.folded])[0] ?? byId[h.folded];
+    const line = el("div", "line");
+    line.append(el("span", "name", byId[h.task]?.name ?? h.name), el("span", "of", of && `↑ ${of.name}`));
+    if (h.hits > 1) line.append(el("span", "count", `${h.hits} places`));
+    if (h.at != null) line.append(el("span", "at", dated(h.at)));
+    row.append(line);
     if (h.snippet) {
       const words = el("span", "said", h.snippet.before);
       words.append(el("mark", "", h.snippet.match), h.snippet.after);

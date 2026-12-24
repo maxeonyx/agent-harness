@@ -45,7 +45,7 @@ pub const FIND: &str = "find";
 pub const CONTEXT: &str = "context";
 
 /// The most hits one search lists.
-const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 /// How much of the text around a match a snippet shows, in characters.
 const BEFORE: usize = 60;
 const AFTER: usize = 100;
@@ -152,6 +152,8 @@ pub struct Index {
 /// A chat whose own words hold a search.
 pub struct Hit {
     pub task: TaskId,
+    /// When that was said.
+    pub said: Option<Timestamp>,
     /// The newest entry that holds them; none for a task not read yet,
     /// whose mandate holds them.
     pub entry: Option<EntryId>,
@@ -176,7 +178,7 @@ pub struct Snippet {
 
 /// Each task's own words: each message's entry, none for a mandate not
 /// read yet, and what it holds.
-pub type OwnWords = Vec<(TaskId, Vec<(Option<EntryId>, ValueId)>)>;
+type OwnWords = Vec<(TaskId, Vec<(Option<EntryId>, ValueId)>)>;
 
 /// What a chat's log draws, in the order it is read: the task's context, and
 /// above each compaction's carry the context it replaced, from where it
@@ -259,7 +261,7 @@ fn claim<'a>(
 /// text can take seconds to read the first time, so not on the brain's own
 /// thread. A task that has added none has not read its mandate yet, so the
 /// mandate stands for them.
-pub fn own_entries(state: &State) -> OwnWords {
+fn own_entries(state: &State) -> OwnWords {
     let mut tasks: Vec<_> = state.tasks().collect();
     tasks.sort_by_key(|t| t.created.seq.n);
     let mut claimed = HashSet::new();
@@ -338,30 +340,33 @@ impl Index {
         self.stopped.store(true, Ordering::Relaxed);
     }
 
-    /// The chats whose own words hold `query`, newest first.
-    pub fn chats(&self, tasks: OwnWords, query: &str, read: Read) -> Vec<Hit> {
+    /// The chats whose own words hold `query`, the one that said it last
+    /// first.
+    pub fn chats(&self, state: &State, query: &str, read: Read) -> Vec<Hit> {
         let query = bare(query.trim());
         if query.is_empty() {
             return Vec::new();
         }
-        let mut found = Vec::new();
-        for (task, entries) in tasks.into_iter().rev() {
-            let mut hits = entries
-                .iter()
-                .filter_map(|&(id, content)| Some((id, self.matches(content, &query, read)?)));
-            let Some((entry, at)) = hits.next_back() else {
-                continue;
-            };
-            found.push(Hit {
-                task,
-                entry,
-                at,
-                hits: hits.count() + 1,
-            });
-            if found.len() == LIMIT {
-                break;
-            }
-        }
+        let own = own_entries(state).into_iter();
+        let mut found: Vec<Hit> = own
+            .filter_map(|(task, entries)| {
+                let mut hits = entries
+                    .iter()
+                    .filter_map(|&(id, content)| Some((id, self.matches(content, &query, read)?)));
+                let (entry, at) = hits.next_back()?;
+                Some(Hit {
+                    task,
+                    said: match entry {
+                        Some(entry) => dated(state, task, entry),
+                        None => state.task(task).map(|t| t.created.at),
+                    },
+                    entry,
+                    at,
+                    hits: hits.count() + 1,
+                })
+            })
+            .collect();
+        found.sort_by_key(|hit| std::cmp::Reverse(hit.said));
         found
     }
 
@@ -443,24 +448,18 @@ pub fn find(
         })
         .collect();
     if input["max_only"] != json!(true) {
-        let hits = index.chats(own_entries(state), words, read);
+        let hits = index.chats(state, words, read);
         found.extend(hits.into_iter().map(|hit| {
             let places = match hit.hits {
                 1 => String::new(),
                 n => format!(", {n} places"),
             };
-            let (at, place) = match hit.entry {
-                Some(e) => (
-                    dated(state, hit.task, e),
-                    format!("the newest at entry {e}"),
-                ),
-                None => (
-                    state.task(hit.task).map(|t| t.created.at),
-                    "in its mandate, not read yet".to_owned(),
-                ),
+            let place = match hit.entry {
+                Some(e) => format!("the newest at entry {e}"),
+                None => "in its mandate, not read yet".to_owned(),
             };
             Found {
-                at,
+                at: hit.said,
                 said: format!("{}{places}, {place}", chat(state, hit.task)),
                 words: hit.at,
             }

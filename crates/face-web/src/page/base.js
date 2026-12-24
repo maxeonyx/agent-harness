@@ -22,6 +22,9 @@ export const clock = (ms) => { const d = new Date(ms); return isNaN(d) ? String(
 // A moment hours or days away, always with its day: "Mon 11:00".
 const weekday = new Intl.DateTimeFormat([], { weekday: "short" });
 export const when = (ms) => `${weekday.format(new Date(ms))} ${clock(ms)}`;
+// A moment in the past, to tell it from others: "21:49" today, else "Thu 17 Dec".
+const day = new Intl.DateTimeFormat([], { weekday: "short", day: "numeric", month: "short" });
+export const dated = (ms) => day.format(new Date(ms)) === day.format(new Date(now())) ? clock(ms) : day.format(new Date(ms)).replace(",", "");
 // How long ago `ms` was, noting when that text next changes (clock.js).
 export const ago = (ms) => {
   const s = Math.max(0, Math.round((now() - ms) / 1000)), step = s < 60 ? 1 : s < 86400 ? 60 : 86400;
@@ -116,9 +119,13 @@ export function icon(name, cls, title) {
   return b;
 }
 
+// What a call is for, from its input as JSON text: its summary, else its gist.
+export function purpose(input) {
+  const v = parse(input);
+  return typeof v?.summary === "string" && v.summary !== "" ? v.summary : gist(v);
+}
 // The gist of a call's input: its command, or the path or pattern it names.
-export function gist(input) {
-  const v = typeof input === "string" ? parse(input) : input;
+export function gist(v) {
   const s = v && (v.command ?? v.program ?? v.path ?? v.pattern ?? v.question ?? v.query ?? v.url ?? v.name ?? v.tool);
   if (typeof s !== "string") return "";
   const line = s.split("\n")[0];
