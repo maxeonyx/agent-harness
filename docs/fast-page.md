@@ -103,6 +103,8 @@ Each version is a moment in Max's day, with what is left of it, by the task that
   3. Structure, ranks and lines from what changed. Composing walks the whole project and `Lines` walks it again (7 ms of a median append together), and a finish re-rows up to 30 nodes of the past. Then composing on the page's thread, with boot and catch-up in slices of under 8 ms, viewport first, since the same graph gives the same picture on every device: the layout workers, the kept layouts (`kept.js`'s layout half) and the crossing between them (`demos/map-heals`) go, and with them their faults (a reload while agents work can miss a kept layout; a project that keeps changing has its whole layout written every 5 s; one whose layout fails twice holds the whole map until the next change).
   4. Sides that don't flip: an append can move an older sibling across its parent's line (nearer side). A side kept from the child's first layout redraws 60% less and breaks every device agreeing; the bag alone does too and is pure, but its map is 1.5× wide and 1.7× tall. Undecided.
   5. The band's view: while Max's view is at the present, it follows the band, and slides glide keeping what is under the pointer still. Not built.
+  6. Boot draws the map's first view in one task: about 350 ms of CPU on the phone profile (1.7 s there), 140 on a desktop. Most is measuring every label for the layout's input, then the strings of the lines in sight (`draw.js`, `layout.js`).
+  7. Those strings hold 6 to 7 MB of the page's heap: built by `+=` and kept, each stays the chain of its pieces (300,000 of them) rather than one flat string. Built as an array and joined (`polyline` and the outline below it), they are flat.
   Done when the V4 budgets hold on the phone profile, two tabs and a reload give the same positions, and T1's measures stay as above; then `pin-look` is deleted (with T12, whichever is later).
 
 ### V5, opening a chat costs a screenful
@@ -114,6 +116,7 @@ Each version is a moment in Max's day, with what is left of it, by the task that
   - An answer that doesn't join is reported and the chat stays undrawn until its head moves again, with no whole read to fall back on.
 - **T11, a chat of any length opens in a screenful** (`crates/face-web/src/bound.rs`; `log.js`, under "Pages" and "Holes"). Left:
   - The heap budget (< 10 MB wherever scrolled) and first screen within 100 ms of its bytes are the long run's, which hasn't been run on T11.
+  - The first chat opened on the phone holds the page for about 3 s in one task (700 ms of CPU, demos/app-perf's phone; 60 ms on a desktop), 5 s from the press to its words: its last entries' Markdown drawn (about 600 ms there), then the log and its page laid out twice (1100 and 400 ms), since going to the chat's end changes what is laid out before its page's top is read (`stick`, `toSheet`).
   - The context's mix reads the whole context once each time it opens: about 50 reads of 96 KB for a chat 100× today's longest. The brain computing the mix would cost its bytes alone.
   - What anyone wrote is served whole however long, so a megabyte Max pastes, or a mandate quoting one, comes whole on each read near it. Each cut result keeps at least 1 KB, so an entry of hundreds of results passes 32 KB.
   - A tool's result that is JSON text, once cut, is no longer JSON, and draws as text rather than as its fields.
