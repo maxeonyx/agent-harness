@@ -243,6 +243,7 @@
 //!   Thinking -->|"Max stopped it: the request is cut<br/>Drain::Stop, Task::drained"| Stopped
 //!   Acting -->|"Max stopped it, and its round's calls have stopped:<br/>Drain::Stop, Task::drained"| Stopped
 //!   Acting -->|"Max interrupted, his words waiting: the round moves to the background<br/>Drain::Interrupt, Task::drained"| Ready
+//!   Ready -->|"the harness cannot carry a chat on:<br/>TaskEvent::Stuck"| AwaitingMax
 //!   AwaitingMax -->|"Max's words or other news arrive:<br/>Task::woken, woken_by"| Ready
 //!   Listening -->|"words, news, or a background call settling:<br/>Task::woken, woken_by"| Ready
 //!   Stopped -->|"his new words, an interrupt sending what he queued, or a move back:<br/>Task::deliver, Drain::Interrupt, Task::back"| Ready
@@ -268,7 +269,7 @@
 //!   ended -->|"Responded, with tool uses"| acting["Task: Acting<br/>CallEvent::Made, in the same batch"]
 //!   ended -->|"Responded, Stop::EndTurn, no tool uses"| turn["Task::turn_ended"]
 //!   ended -->|"Responded, another Stop"| short["Task: Ready<br/>Brain::send: ContextWindow roots anew, Refused goes back<br/>MaxTokens, PauseTurn: Note::Continue"]
-//!   ended -->|"Failed"| failed["Task: Ready, failures + 1<br/>resend after backoff_ms, or the retry time if later,<br/>or Drain::Fail when the request is rejected"]
+//!   ended -->|"Failed"| failed["Task: Ready, failures + 1<br/>resend after backoff_ms, or the retry time if later,<br/>or, rejected, TaskEvent::Stuck in a chat and Drain::Fail in an agent"]
 //!   ended -->|"Limited until"| limited["Task: Ready<br/>Hold::Limited: no Todo::Send until then,<br/>or Fact::LimitLifted"]
 //!   ended -->|"SignedOut"| signedout["Task: Ready<br/>Hold::SignedOut: no Todo::Send, Todo::SignIn<br/>until Fact::SignedIn"]
 //!   ended -->|"Cut: Todo::Cut"| cut["Task::drained<br/>abandon, interrupt, or shutdown"]

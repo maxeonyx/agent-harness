@@ -21,7 +21,8 @@ use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, ModelCallRecord, State, Waiting};
 use harness_core::task::{
-    Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Phase, Scope, Task, TaskEvent,
+    Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Phase, Scope, Stuck, Task,
+    TaskEvent,
 };
 use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, FaceRow, RowValue};
@@ -315,6 +316,24 @@ fn visible(content: &str) -> String {
         .collect()
 }
 
+/// What Max reads where the harness could not carry a chat on, and the
+/// words given for it.
+fn stuck(task: &Task, stuck: &Stuck) -> Value {
+    let (first, rest) = stuck.why.split_at(stuck.why.len().min(1));
+    let runs = match task.background.is_empty() {
+        true => "",
+        false => "What it started still runs. ",
+    };
+    json!({
+        "text": format!(
+            "{}{rest}, so the chat waits for you. {runs}{}",
+            first.to_uppercase(),
+            stuck.way
+        ),
+        "said": stuck.said,
+    })
+}
+
 /// Why a task's last turn did not respond, if it did not.
 fn trouble(ended: &Ended, failures: u32) -> Value {
     match &ended.ending {
@@ -350,6 +369,9 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
         Origin::Resume { from } => ("resume", Some(from)),
         Origin::Aside { from } => ("aside", Some(from)),
     };
+    let stood = (t.live())
+        .filter(|l| l.phase == Phase::AwaitingMax)
+        .and_then(|l| l.stuck.as_ref());
     let outcome = match t.outcome() {
         Some(Outcome::Result { .. }) => json!({"kind": "result"}),
         Some(Outcome::Failed { reason }) => json!({"kind": "failed", "reason": reason}),
@@ -408,14 +430,11 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
             _ => Value::Null,
         },
         "failures": t.live().map_or(0, |l| l.failures),
-        "trouble": last.map_or(Value::Null, |e| {
+        "trouble": last.filter(|_| stood.is_none()).map_or(Value::Null, |e| {
             trouble(e, t.live().map_or(0, |l| l.failures))
         }),
-        // Why it waits for Max on a reply the safety filter stopped.
-        "filtered": last
-            .filter(|_| t.phase() == Some(&Phase::AwaitingMax))
-            .and_then(|e| filter::stopped(&e.ending))
-            .map(|why| filter::waits(&why)),
+        // Why it waits for Max, where the harness could not carry it on.
+        "stuck": stood.map(|s| stuck(t, &s.stuck)),
         // Max's own words wait unread: Interrupt cuts in for them.
         "unread": t.pending.iter().any(|p| matches!(p, Input::Delivery(id)
             if state.delivery(*id).is_some_and(|d| matches!(d.by, Author::Max)
@@ -836,6 +855,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             TaskEvent::Moving(Some(w)) => format!("{} moves to {}", name(*id), w.dir.display()),
             TaskEvent::Moving(None) => format!("{} stays where it is", name(*id)),
             TaskEvent::Drain(Drain::ToMax { .. }) => format!("{} interrupted", name(*id)),
+            TaskEvent::Stuck(s) => format!("{} waits for Max: {}", name(*id), s.why),
             TaskEvent::Drain(Drain::Stop) => format!("{} stopped", name(*id)),
             TaskEvent::Drain(Drain::Interrupt) => format!("{} hears Max now", name(*id)),
             TaskEvent::Drain(Drain::Abandon { by, within: 0, .. }) => {

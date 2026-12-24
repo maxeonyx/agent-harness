@@ -446,7 +446,7 @@ function records(wrong, sent, unsent, ledger, settled) {
   const value = (id) => { const row = db.prepare("SELECT bytes FROM value WHERE id = ?").get(Buffer.from(id, "hex")); return row ? Buffer.from(row.bytes).toString("utf8") : undefined; };
   const me = db.prepare("SELECT replica FROM meta").get().replica;
   const calls = new Map(), deliveries = new Map(), requests = new Map();
-  const refused = [], back = new Set(), halted = new Set(); // A chat Max stopped hears nothing until he writes, and an agent stopped, failed or out of time nothing more.
+  const refused = [], back = new Set(), halted = new Set(); // A chat Max stopped, or that waits for him because it could not go on, hears nothing until he writes, and an agent stopped, failed or out of time nothing more.
   const all = db.prepare("SELECT replica, n, record FROM record ORDER BY n").all().map((r) => ({ replica: r.replica, n: r.n, what: JSON.parse(r.record).what }));
   const by = new Map(all.map((r) => [`${r.replica}.${r.n}`, r]));
   const facts = [];
@@ -471,7 +471,7 @@ function records(wrong, sent, unsent, ledger, settled) {
     // A limb out of reach at rest tidies its marks once it is back.
     if (f.Reach) wrong.reached = Boolean(f.Reach.reach.Connected);
     if (f.Task?.[1].Moved?.Back) back.add(f.Task[0]);
-    if (f.Task?.[1].Drain === "Halt" || f.Task?.[1].Drain?.Abandon || f.Task?.[1].Drain?.Fail || f.Task?.[1] === "Expired") halted.add(f.Task[0]);
+    if (f.Task?.[1].Drain === "Halt" || f.Task?.[1].Drain?.Abandon || f.Task?.[1].Drain?.Fail || f.Task?.[1] === "Expired" || f.Task?.[1].Stuck) halted.add(f.Task[0]);
     if (f.ModelCall) {
       const [q, e] = f.ModelCall;
       if (e.Sent) requests.set(q, { sent: e.Sent });

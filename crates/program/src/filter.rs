@@ -15,7 +15,7 @@ use harness_core::id::{CallId, TaskId, Timestamp, ValueId};
 use harness_core::message::Kin;
 use harness_core::model_call::{Ending, Filtered, Stop};
 use harness_core::state::{Delivered, ModelCallRecord, State};
-use harness_core::task::{Input, Task};
+use harness_core::task::{Input, Stuck, Task};
 
 use crate::history;
 use crate::open;
@@ -291,13 +291,16 @@ with that said",
     )
 }
 
-/// What Max reads while his chat waits for him, stopped again.
-pub fn waits(filtered: &Filtered) -> String {
-    format!(
-        "Anthropic's safety filter stopped this reply{}. That is an automatic check outside the model, not Claude's \
-choice. It had stopped another just before, so this chat waits for you; what it started still runs. Write to go on: it \
-drops what probably set the filter off, and keeps what you said. If it is stopped again, edit an earlier message to go \
-back further.",
-        given(filtered)
-    )
+/// Why a chat waits for Max, stopped again.
+pub fn waits(filtered: &Filtered) -> Stuck {
+    Stuck {
+        why: format!(
+            "Anthropic's safety filter stopped its reply{}, soon after stopping another",
+            given(filtered)
+        ),
+        said: None,
+        way: "Write anything to go on. The chat drops what probably set the filter off, and keeps what you said. If it's \
+stopped again, edit an earlier message to go back further."
+            .into(),
+    }
 }

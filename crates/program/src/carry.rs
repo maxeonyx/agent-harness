@@ -81,9 +81,9 @@ pub enum Why {
     Packed,
     /// The harness: the context no longer fit the model's window.
     Full,
-    /// The harness: the provider refused the context the agent had just
-    /// compacted to.
-    Refused,
+    /// The harness: the provider refused its context, which the agent had
+    /// just compacted to if it `packed`.
+    Refused { packed: bool },
     /// The harness: a safety filter stopped the first response from the
     /// context the agent had just compacted to, or from one it resumed.
     Filtered,
@@ -236,7 +236,7 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
     // with no more for having been told more. One that packed as its old
     // instructions said counts on its Max's words coming, as they said.
     let unpacked = match carry.why {
-        Why::Full | Why::Refused | Why::Filtered => true,
+        Why::Full | Why::Refused { .. } | Why::Filtered => true,
         Why::Woke => false,
         Why::Packed => untold(state, values, task),
     };
@@ -244,7 +244,7 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
     // What it last packed is all it has of the work before, where the
     // harness compacts it with no warning.
     let last = (since.packed)
-        .filter(|_| matches!(carry.why, Why::Full | Why::Refused | Why::Filtered))
+        .filter(|_| matches!(carry.why, Why::Full | Why::Refused { .. } | Why::Filtered))
         .and_then(|call| {
             let record = state.call(call)?;
             match meta::compaction(&record.call.tool, &values(record.call.input)) {
@@ -262,10 +262,14 @@ ends it: your note, then each call you made beside it, with its result as it was
                 None => "",
             }
         ),
-        (Why::Full | Why::Refused | Why::Filtered, last) => format!(
+        (Why::Full | Why::Refused { .. } | Why::Filtered, last) => format!(
             "[harness] {}. {} Check your workspace for what you had already done before carrying on.",
             match carry.why {
-                Why::Refused => format!(
+                Why::Refused { packed: false } => format!(
+                    "The provider refused what your context held{when}, and refused it again when you were moved on, so \
+the harness started it again without that"
+                ),
+                Why::Refused { packed: true } => format!(
                     "The provider refused the context you had compacted to{when}, so the harness started it again \
 without the results you brought"
                 ),
@@ -337,7 +341,7 @@ Your instructions show what you watch as it is now, with what you did before as 
     }
     let mut end = match carry.why {
         Why::Packed => vec!["That is the end of your package.".to_owned()],
-        Why::Full | Why::Refused | Why::Filtered | Why::Woke => Vec::new(),
+        Why::Full | Why::Refused { .. } | Why::Filtered | Why::Woke => Vec::new(),
     };
     if let Some(running) = running(state, task) {
         end.push(format!(
@@ -373,7 +377,7 @@ Your instructions show what you watch as it is now, with what you did before as 
         );
     }
     if let Some(of) = since.forked.and_then(|of| state.task(of))
-        && matches!(carry.why, Why::Full | Why::Refused | Why::Filtered)
+        && matches!(carry.why, Why::Full | Why::Refused { .. } | Why::Filtered)
     {
         end.push(format!(
             "You began as a fork of `{}`, and what was said to it before that, which you knew, is gone from here.",
@@ -386,7 +390,7 @@ Your instructions show what you watch as it is now, with what you did before as 
                 Why::Packed => {
                     "Next is the last that was said to you before you compacted, which you may not have dealt with yet:"
                 }
-                Why::Full | Why::Refused | Why::Filtered => {
+                Why::Full | Why::Refused { .. } | Why::Filtered => {
                     "Next is what has been said to you since you last packed, some of which you may have dealt with:"
                 }
                 Why::Woke => {

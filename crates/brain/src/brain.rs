@@ -34,7 +34,7 @@ use harness_core::schema::{self, Record};
 use harness_core::state::{State, TailRows, Todo};
 use harness_core::task::{
     Abandoner, Compaction, Created, Drain, Draining, Input, Mandate, Mode, Move, Onto, Origin,
-    Outcome as TaskOutcome, Scope, Start as TaskStart, Task, TaskEvent,
+    Outcome as TaskOutcome, Scope, Start as TaskStart, Stuck, Task, TaskEvent,
 };
 use harness_core::value::Bytes;
 use harness_face_web::{Feed, Folded, Running, Storing};
@@ -852,7 +852,31 @@ impl Brain {
         match self.start_of(id) {
             None => Ok(None),
             Some(Ok(start)) => Ok(Some(start)),
-            Some(Err(why)) => self.fail_task(id, why).map(|()| None),
+            Some(Err(why)) => {
+                let way = "That is a fault in the harness or the role it runs as, not your words. Write anything to try again.";
+                let way = way.to_owned();
+                self.give_up_task(
+                    id,
+                    Stuck {
+                        why,
+                        said: None,
+                        way,
+                    },
+                )
+                .map(|()| None)
+            }
+        }
+    }
+
+    /// Give `id` up. A chat goes on being one, with everything under it: it
+    /// waits for Max. Any other fails, and its owner hears why; so does a
+    /// chat that has not begun, or is ending.
+    pub(crate) fn give_up_task(&mut self, id: TaskId, stuck: Stuck) -> Acted {
+        let chat = (self.state().task(id))
+            .is_some_and(|t| t.mode == Mode::UserFacing && t.live().is_some() && !t.ends());
+        match chat {
+            true => self.say_task(id, TaskEvent::Stuck(stuck)),
+            false => self.fail_task(id, stuck.whole()),
         }
     }
 
@@ -1094,10 +1118,7 @@ impl Brain {
                 self.moved(id, Move::Back { to }, Vec::new())?;
                 return fail.map_or(Ok(()), |why| self.fail_task(id, why));
             }
-            Onward::ToMax { turn } => {
-                return self.say_task(id, TaskEvent::Drain(Drain::ToMax { turn }));
-            }
-            Onward::Fail(why) => return self.fail_task(id, why),
+            Onward::GiveUp(stuck) => return self.give_up_task(id, stuck),
         }
         if policy::hold(self.state(), &task, self.requests.keys().copied()) {
             return Ok(());
@@ -1108,7 +1129,15 @@ impl Brain {
             let why = format!(
                 "what it was sent since its last turn is over {most} MiB, the most one turn holds"
             );
-            return self.fail_task(id, why);
+            let way = "Take back what you last sent, and send less at once.".into();
+            return self.give_up_task(
+                id,
+                Stuck {
+                    why,
+                    said: None,
+                    way,
+                },
+            );
         }
 
         let request = ModelCallId(self.decider.next().event(0));
@@ -1179,11 +1208,6 @@ impl Brain {
             .task;
         let at = self.decider.next();
         let mut batch = Batch::default();
-        // It would be the same unusable request each time.
-        let unusable = match &finished {
-            Err(e @ harness_provider::Error::Request(_)) => Some(e.to_string()),
-            _ => None,
-        };
         let Finished {
             ending,
             value,
@@ -1196,7 +1220,8 @@ impl Brain {
                     status: None,
                     message: e.to_string(),
                     retry: None,
-                    unreadable: false,
+                    // It would be the same unusable request each time.
+                    unreadable: matches!(e, harness_provider::Error::Request(_)),
                 },
             },
             value: None,
@@ -1221,11 +1246,7 @@ impl Brain {
                 quota,
             },
         ));
-        self.append(batch)?;
-        match unusable {
-            Some(why) => self.fail_task(task, why),
-            None => Ok(()),
-        }
+        self.append(batch)
     }
 
     /// A call for each tool use of a response, with its input's bytes: of the

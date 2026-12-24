@@ -1467,8 +1467,12 @@ function renderTail(s, t) {
   if (unbegun(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
   const bad = trouble(t);
   if (bad) parts.push([`trouble ${bad}`, () => el("div", "entry card ended", bad)]);
-  // Its last reply was stopped by the safety filter, and it waits for him.
-  if (t.filtered) parts.push([`filtered ${t.filtered}`, () => el("div", "entry card ended", t.filtered)]);
+  // The harness could not carry it on, and it waits for him.
+  if (t.stuck) parts.push([`stuck ${t.stuck.text} ${t.stuck.said}`, () => {
+    const card = el("div", "entry card ended", t.stuck.text);
+    if (t.stuck.said) card.append(el("div", "why", `Details: ${t.stuck.said}`));
+    return card;
+  }]);
   const o = t.outcome;
   if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
   reconcile(s.tail, parts);

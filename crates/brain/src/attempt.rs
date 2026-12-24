@@ -3,8 +3,8 @@
 //! Each act is attempted for one [`Todo`]. If the state refuses what it
 //! says, or it panics, the smallest thing it concerned is given up, in the
 //! record, so that neither this brain nor the next meets it again: the
-//! call, or the request, or else the task's turn. Only a task that no turn
-//! of Max's stands behind fails whole, which its owner hears. Where even
+//! call, or the request, or else the task's turn. A chat then waits for Max;
+//! any other task fails whole, which its owner hears. Where even
 //! that is refused, or nothing can be given up, the act waits a while.
 //!
 //! A panic then ends the brain, so nothing it left half changed in memory
@@ -18,9 +18,9 @@ use harness_core::fact::{Fact, Refusal};
 use harness_core::id::TaskId;
 use harness_core::model_call::{Ending, ModelCallEvent};
 use harness_core::state::Todo;
-use harness_core::task::{Drain, Input, Mode, Pause, TaskEvent};
+use harness_core::task::{Stuck, TaskEvent};
 
-use crate::brain::Brain;
+use crate::brain::{Brain, now};
 
 /// What came of saying something: a refusal is a bug in the brain, logged
 /// where it was said ([`Brain::append`]).
@@ -52,16 +52,15 @@ impl Brain {
         }
         let (why, panicked) = match panic::catch_unwind(AssertUnwindSafe(|| act(self))) {
             Ok(Ok(())) => return,
-            Ok(Err(refused)) => (
-                format!("could not record what came of it ({refused})"),
-                None,
-            ),
-            Err(panicked) => ("broke on it".to_owned(), Some(panicked)),
+            Ok(Err(refused)) => (refused.to_string(), None),
+            Err(panicked) => ("it crashed".to_owned(), Some(panicked)),
         };
-        // Refused too, it is logged, and the hold is what keeps it from
-        // going round.
+        // Refused too, it is logged.
         let _ = self.give_up(&due, &why);
-        self.held.hold(due);
+        // Still due, only the hold keeps it from going round.
+        if self.state().todo(now()).contains(&due) {
+            self.held.hold(due);
+        }
         if let Some(panicked) = panicked {
             panic::resume_unwind(panicked);
         }
@@ -74,14 +73,14 @@ impl Brain {
             | Todo::Settle(call)
             | Todo::Interrupt(call) => {
                 let said = format!(
-                    "The harness {why}, a bug in it, so whether this call ran is not known. Don't make the same call again."
+                    "The harness hit a bug of its own here ({why}), so whether this call ran is not known. Don't make the same call again."
                 );
                 self.fail_call(call, &said)
             }
             Todo::Lost(request) => {
                 let ending = Ending::Failed {
                     status: None,
-                    message: format!("the harness {why}, a bug in it"),
+                    message: format!("the harness hit a bug of its own ({why})"),
                     retry: None,
                     unreadable: false,
                 };
@@ -111,27 +110,14 @@ impl Brain {
         }
     }
 
-    /// End the turn `id` is in. A chat goes on being one, with everything
-    /// under it: it waits for Max, or, where something else unread would
-    /// move it on at once, is paused until he resumes it.
+    /// End the turn `id` is in, for a bug in the harness.
     fn give_up_turn(&mut self, id: TaskId, why: &str) -> Acted {
-        let state = self.state();
-        let chat = (state.task(id))
-            .filter(|t| t.mode == Mode::UserFacing && t.live().is_some() && !t.ends());
-        let Some(task) = chat else {
-            return self.fail_task(id, format!("the harness {why}, a bug in it"));
+        let stuck = Stuck {
+            why: "the harness hit a bug of its own and could not carry on".into(),
+            said: Some(why.to_owned()),
+            way: "Write anything to try again.".into(),
         };
-        let turn = (state.model_calls())
-            .filter(|(_, m)| m.call.task == id)
-            .max_by_key(|(_, m)| m.sent.seq)
-            .map(|(turn, _)| turn);
-        let moved_on = task.pending.iter().any(Input::wakes);
-        if let Some(turn) = turn.filter(|_| !moved_on)
-            && (self.say_task(id, TaskEvent::Drain(Drain::ToMax { turn }))).is_ok()
-        {
-            return Ok(());
-        }
-        self.say_task(id, TaskEvent::Pause(Pause::Now))
+        self.give_up_task(id, stuck)
     }
 
     pub(crate) fn say_task(&mut self, id: TaskId, event: TaskEvent) -> Acted {

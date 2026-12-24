@@ -524,6 +524,18 @@ pub fn turn(
             vec![text(&moved(state, task, from))],
         );
     }
+    // The harness had it wait: say why, since what is above went unanswered.
+    if gone.is_none()
+        && let Some(stood) = task.live().and_then(|l| l.stuck.as_ref())
+        && !stood.tried
+    {
+        let said = format!(
+            "[harness] You were held here, and have not answered what is above: {}. What you had running went on \
+meanwhile. Go on from here.",
+            stood.stuck.whole()
+        );
+        texts.push(Rendered::Note(Note::Continue), vec![text(&said)]);
+    }
     // Max cut the turn: say so, and quote what the cut response had shown,
     // which is not the model's.
     let ended = state.last_turn(task.id);

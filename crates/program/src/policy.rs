@@ -44,9 +44,24 @@ pub enum Resend {
     /// It sends again at this time: after the backoff, or the provider's
     /// own retry time if that is later.
     At(Timestamp),
-    /// It fails, for this reason: the same request would fail the same way
-    /// again ([`Ending::recurs`]). An outage, however long, fails nothing.
-    Fail(String),
+    /// It is given up, for this reason: the same request would fail the same
+    /// way again ([`Ending::recurs`]). An outage, however long, is no reason.
+    Fail {
+        why: &'static str,
+        said: String,
+        by: Blame,
+    },
+}
+
+/// What is to blame for a request that would fail the same way again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Blame {
+    /// What it holds.
+    Context,
+    /// Max's account, or the model it names, whatever it holds.
+    Account,
+    /// This build, which could not read the response.
+    Reader,
 }
 
 /// What a task does after `failures` failed requests in a row, the last one
@@ -67,10 +82,16 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
                 Some(s) => format!("{s}: {message}"),
                 None => message.clone(),
             };
-            Resend::Fail(match unreadable {
-                true => format!("this build could not read the provider's response, {said}"),
-                false => format!("the provider rejected the request, {said}"),
-            })
+            let (why, by) = match (unreadable, status) {
+                (true, Some(_)) => (
+                    "this build could not read Anthropic's response",
+                    Blame::Reader,
+                ),
+                (true, None) => ("the harness could not make the request", Blame::Context),
+                (false, Some(402..=404)) => ("Anthropic rejected the request", Blame::Account),
+                (false, _) => ("Anthropic rejected the request", Blame::Context),
+            };
+            Resend::Fail { why, said, by }
         }
         Ending::Failed { status, retry, .. } => {
             let after = after(*status == Some(200));

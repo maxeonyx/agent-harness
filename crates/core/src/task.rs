@@ -172,6 +172,10 @@ pub struct Live {
     /// Requests that failed in a row, which the brain's policy waits longer
     /// after. The account's limit is not a failure.
     pub failures: u32,
+    /// Why the harness could not carry it on, until it goes on
+    /// ([`TaskEvent::Stuck`]): a response, a compaction or a move back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<Stood>,
     /// In records from before only, when Max could park a task
     /// ([`Pause::Park`]): it had been asked to park, by this delivery of
     /// [`Prompt::Park`], and had not parked yet: the turn that read it ends
@@ -190,6 +194,14 @@ pub struct Live {
     pub closing: bool,
 }
 
+/// A chat the harness could not carry on, and whether a request has been
+/// sent since: one that has says what happened, and is the chat trying again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stood {
+    pub stuck: Stuck,
+    pub tried: bool,
+}
+
 impl Live {
     fn new(context: Context) -> Live {
         Live {
@@ -198,6 +210,7 @@ impl Live {
             drain: None,
             owed_since: None,
             failures: 0,
+            stuck: None,
             parking: None,
             parked: false,
             closing: false,
@@ -777,9 +790,8 @@ pub struct Step {
 /// cut rather than read the stream to its end turns on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Drain {
-    /// Max interrupted, as his face's Stop writes it until [`Drain::Stop`]
-    /// and [`Drain::Interrupt`] are folded; then in records from before
-    /// only, read as it was, so they replay. Its round's calls are stopped, except
+    /// Max interrupted, in records from before only, read as it was, so they
+    /// replay. Its round's calls are stopped, except
     /// a spawn, which moves to the background; then the move is his
     /// ([`Phase::AwaitingMax`]), and anything pending, his words or a
     /// background result, wakes it at once. It names the turn he interrupts
@@ -859,7 +871,8 @@ pub enum Drain {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<ValueId>,
     },
-    /// The brain cannot carry the task on: the provider rejects its context,
+    /// The brain cannot carry an agent on, or begin a chat ([`TaskEvent::Stuck`]
+    /// is a begun chat's): the provider rejects its context,
     /// the model refused, a limb it needs cannot be made, retries are
     /// exhausted.
     Fail(String),
@@ -979,6 +992,16 @@ pub enum TaskEvent {
     Expired,
     /// Max pauses or resumes the task and everything under it ([`Pause`]).
     Pause(Pause),
+    /// The brain cannot carry a chat of Max's on: it waits for him
+    /// ([`Phase::AwaitingMax`]), and what it owns runs on. What it had not
+    /// read stays unread, and wakes nothing; whatever reaches it next does.
+    /// Of a task between steps: one that ends, or has not begun, fails
+    /// ([`Drain::Fail`]).
+    ///
+    /// **Concept.** A chat ends on Max's word alone, so what goes wrong in
+    /// one is told to him and waits. An agent's failure is its owner's to
+    /// act on, so that one ends and says why.
+    Stuck(Stuck),
     /// Max said the work is done, and the agent he said it to marked it so
     /// with its `done` tool: the end of the turn completes the task
     /// ([`Live::closing`]), its last message the result. `said` is his words
@@ -1013,6 +1036,29 @@ pub enum TaskEvent {
     /// **Vision.** "I commonly want to redact a recent message" (1 Dec),
     /// and "it should never be executed".
     Unsent(DeliveryId),
+}
+
+/// Why the harness could not carry a chat on ([`TaskEvent::Stuck`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stuck {
+    /// What happened and whose doing it was, a clause for Max and the agent.
+    pub why: String,
+    /// The words of whatever refused or broke, if it gave any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// What Max can do beside writing to it, or what that will do: whole
+    /// sentences, for him alone.
+    pub way: String,
+}
+
+impl Stuck {
+    /// What happened, with the words given for it: for an agent.
+    pub fn whole(&self) -> String {
+        match &self.said {
+            Some(said) => format!("{}, {said}", self.why),
+            None => self.why.clone(),
+        }
+    }
 }
 
 /// Max's control over whether a subtree's agent loops run, as he last set
@@ -1112,6 +1158,7 @@ impl TaskEvent {
             | TaskEvent::Looked(_)
             | TaskEvent::Unsent(_)
             | TaskEvent::Pause(_)
+            | TaskEvent::Stuck(_)
             | TaskEvent::Described {} => {}
         }
     }
@@ -1696,6 +1743,24 @@ impl Task {
                 }
                 Life::Done { .. } => return Err(Rejected::Finished),
             },
+            TaskEvent::Stuck(stuck) => {
+                if self.mode != Mode::UserFacing {
+                    return Err(Rejected::NotForTask);
+                }
+                let live = self.live_mut()?;
+                if live.drain.is_some() {
+                    return Err(Rejected::Draining);
+                }
+                if live.phase != Phase::Ready {
+                    return Err(Rejected::Busy);
+                }
+                live.stuck = Some(Stood {
+                    stuck: stuck.clone(),
+                    tried: false,
+                });
+                live.owed_since.get_or_insert(at);
+                self.enter(Phase::AwaitingMax, at);
+            }
             // His done, which his agent marked mid-turn: that turn is its last.
             TaskEvent::Close { .. } => {
                 let live = self.live_mut()?;
@@ -1809,6 +1874,7 @@ impl Task {
         let mut context = live.context.compacted(&compaction.onto, carry, world);
         learn(&mut context, &compaction.renders, carry, world)?;
         live.context = context;
+        live.stuck = None;
         pending.retain(|p| !matches!(p, Input::Result(_)));
         if let Onto::Fresh(start) = &compaction.onto
             && let Some(workdir) = &start.workdir
@@ -1877,6 +1943,9 @@ impl Task {
                 pending.retain(|p| !rendered(p));
                 live.context.head = head;
                 live.context.moved = None;
+                if let Some(stood) = &mut live.stuck {
+                    stood.tried = true;
+                }
                 self.enter(Phase::Thinking(id), at);
             }
             ModelCallEvent::FirstByte => {}
@@ -1894,6 +1963,7 @@ impl Task {
                         .id_after(live.context.head);
                         live.context.head = entry;
                         live.failures = 0;
+                        live.stuck = None;
                         let calls = world
                             .model_call(id)
                             .map(|m| m.calls.clone())
@@ -2397,6 +2467,7 @@ impl Task {
         context.move_to(to, id, world)?;
         context.moved = (!world.left(id, from, to).is_empty()).then_some(from);
         live.failures = 0;
+        live.stuck = None;
         // The move it asked for went with the round that asked for it.
         *moving = None;
         if live.parked {

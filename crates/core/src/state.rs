@@ -1275,7 +1275,10 @@ impl State {
                     TaskEvent::Unsent(_) => true,
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
-                    TaskEvent::Described {} | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
+                    TaskEvent::Described {}
+                    | TaskEvent::Looked(_)
+                    | TaskEvent::Moving(_)
+                    | TaskEvent::Stuck(_) => false,
                     TaskEvent::ModeSet(_)
                     | TaskEvent::Renamed(_)
                     | TaskEvent::Tuned(_)

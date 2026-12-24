@@ -195,7 +195,9 @@ impl Ending {
     /// Whether sending the same request again would fail the same way: a
     /// refusal the request is to blame for ([`crate::build::blames_build`]),
     /// or a response this build could not read. Such a request is never
-    /// resent unchanged; its task fails at once, in the failure's words.
+    /// resent unchanged by itself, but for a few times where the response was
+    /// unreadable, which may be the model's slip: its chat waits for Max
+    /// ([`crate::task::TaskEvent::Stuck`]), or its agent fails.
     pub fn recurs(&self) -> bool {
         match self {
             Ending::Failed {
@@ -236,7 +238,7 @@ pub enum Ending {
     /// its task's next one is the brain's policy. `unreadable` when the
     /// provider answered (a 200) with a stream this build could not read
     /// into a response: resent unchanged it would fail the same way
-    /// ([`Ending::recurs`]).
+    /// ([`Ending::recurs`]). With no `status`, it could not make the request.
     Failed {
         status: Option<u16>,
         message: String,
