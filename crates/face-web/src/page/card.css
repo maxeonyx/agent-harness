@@ -223,6 +223,10 @@
   .said { display: flex; flex-direction: column; align-items: flex-end; }
   .said > img { max-width: 85%; border-radius: 10px; margin-bottom: .3em; }
   .said .bubble { max-width: 85%; background: var(--hover); border-radius: 16px 16px 4px 16px; padding: .6em 1em; font: 15px/1.55 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* What he said it on (looking.js), small, at its left. */
+  .said .bubble > .on { float: left; margin: .25em .8em .2em 0; }
+  img.on { width: 44px; max-height: 60px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 4px; }
+  span.on { max-width: 8.5em; padding: .1em .5em; border: 1px solid var(--line); border-radius: 6px; font: 12px/1.4 var(--sans); color: var(--muted); }
   .said.queued-words .bubble { background: transparent; border: 1.5px dashed var(--faint); }
   .said.prompt .bubble { font-weight: 600; padding: .45em 1em; }
   .said > .quiet { max-width: 85%; margin: .3em .3em 0 0; text-align: right; }

@@ -6,6 +6,7 @@ import { NEW, resume } from "./card.js";
 import { hear, renderLog, rootOf, showKeys, unmovable, working } from "./log.js";
 import { halt } from "./actions.js";
 import { newRole, startFork, startNew } from "./newchat.js";
+import { sameOn, saidOn, thumb } from "./looking.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
 // One box per open node, and one Send. A press with words in the box
@@ -36,7 +37,8 @@ let lockedUntil = 0;
 
 // Max's drafts, held by the brain: a draft is a message from its first
 // pause in typing. Its content is `{staged, text}`: the content blocks
-// staged, in order, and the words in the box. This tab keeps what it
+// staged, in order, and the words in the box; and `on`, what he said the
+// words in the box on, if anything (looking.js). This tab keeps what it
 // changed until the brain has included it; then the draft's row holds it.
 const local = new Map();  // draft id -> { staged, text, v }
 const bound = new Map();  // session -> the draft this tab writes to
@@ -90,7 +92,7 @@ async function save(session) {
   let id = keyOf(session);
   const c = local.get(id);
   if (!c) return;
-  const value = JSON.stringify({ staged: c.staged, text: c.text });
+  const value = JSON.stringify({ staged: c.staged, text: c.text, ...(c.on ? { on: c.on } : {}) });
   const none = !c.text && !c.staged.length;
   if (id.startsWith("new:") && none) { local.delete(id); return renderSaved(session); }
   let raced = null;
@@ -182,19 +184,24 @@ export const drafts = {
   get: (session) => draftContent(session).text,
   set: (session, text) => unborn(session) ? keepHere(session, { text }) : edit(session, { text }),
 };
-// What a send carries, as a new chat's mandate and attachments take it:
-// the staged words joined, and the rest.
 const words = (blocks) => blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n\n");
-const split = (blocks) => ({ text: words(blocks), files: blocks.filter((b) => b.type !== "text").map((block) => ({ block })) });
 // What a message carries: staged words next to each other are paragraphs
 // of one text, a blank line apart, as a mandate's are: the separation is
-// in the words, not left to how a model joins adjacent text blocks.
+// in the words, not left to how a model joins adjacent text blocks. Those
+// he said on different things stay apart.
 const message = (blocks) => blocks.reduce((m, b) => {
   const last = m.at(-1);
-  if (b.type === "text" && last?.type === "text") m[m.length - 1] = { type: "text", text: `${last.text}\n\n${b.text}` };
+  if (b.type === "text" && last?.type === "text" && sameOn(b.on, last.on)) m[m.length - 1] = saidOn(`${last.text}\n\n${b.text}`, b.on);
   else m.push(b);
   return m;
 }, []);
+// What a send carries, as a new chat's mandate and attachments take it: the
+// staged words joined, or as a message's parts if he said any on something;
+// and the rest.
+const split = (blocks) => {
+  const said = blocks.filter((b) => b.type === "text");
+  return { text: said.some((b) => b.on) ? JSON.stringify(message(said)) : words(said), files: blocks.filter((b) => b.type !== "text").map((block) => ({ block })) };
+};
 // The brain's draft in the box, if this tab has nothing of its own unsaved:
 // what another device changed.
 const unlock = waker(() => { if (box) renderComposeState(byId[box.dataset.key]); });
@@ -266,7 +273,7 @@ function useIn(d, session, label, then = () => {}) {
   const use = el("button", "btn", label);
   use.onclick = async () => {
     const c = contentOf(d.id);
-    giveBlocks(session, [...c.staged, ...(c.text ? [{ type: "text", text: c.text }] : [])]);
+    giveBlocks(session, [...c.staged, ...(c.text ? [saidOn(c.text, c.on)] : [])]);
     leaving.add(d.id); renderOthers(); then();
     await act({ Draft: [d.id, "Discarded"] });
     renderOthers();
@@ -300,7 +307,7 @@ export async function takeBack(session, delivery, content) {
   redraw(session);
   say(`Take back: ${why}`, true);
 }
-export async function editMessage(session, at, text, files) {
+export async function editMessage(session, at, said) {
   if (box?.dataset.key !== session || !at) return;
   const blocked = unmovable(byId[session]);
   if (blocked) return say(`Edit: ${blocked}`, true);
@@ -311,9 +318,13 @@ export async function editMessage(session, at, text, files) {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return blockOf(await r.blob());
   };
-  const staged = await Promise.all(files.map(whole)).catch((e) => fail("reading the pictures of a message to edit", e));
+  // His words go in the box, and what he attached is staged; where he said
+  // parts on different things, each is staged, and the last is in the box.
+  const joined = message(said.filter((b) => b.type === "text")), apart = joined.length > 1;
+  const last = apart ? said.findLast((b) => b.type === "text") : joined[0], { text = "", on } = last ?? {};
+  const staged = await Promise.all(said.filter((b) => b !== last && (apart || b.type !== "text")).map(whole)).catch((e) => fail("reading the pictures of a message to edit", e));
   if (!staged) return say("Edit: its pictures did not load", true);
-  const value = JSON.stringify({ staged, text });
+  const value = JSON.stringify({ staged, text, ...(on ? { on } : {}) });
   saveNow(session);
   const before = { text: box.value, bound: bound.get(session) };
   let id = null;
@@ -321,7 +332,7 @@ export async function editMessage(session, at, text, files) {
   // the box already matches it, and it is not taken as another device's.
   const why = await act((now) => {
     id = `${now}.0`;
-    local.set(id, { staged, text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
+    local.set(id, { staged, text, on, v: 1, saved: 1, n: Number(now.split(".")[1]) });
     editing.set(id, at);
     bound.set(session, id);
     redraw(session, text); box.focus();
@@ -374,16 +385,19 @@ async function attach(key, files) {
 function stage() {
   const key = box.dataset.key, text = box.value;
   if (!text.trim()) return;
-  const why = change(key, { staged: [...draftContent(key).staged, { type: "text", text }], text: "" });
+  const { staged, on } = draftContent(key);
+  const why = change(key, { staged: [...staged, saidOn(text, on)], text: "", on: undefined });
   if (why) return say(`Not staged: ${why}`, true);
   redraw(key, "");
 }
 // A staged part out again: words go back into the box, ahead of what is
-// there; anything else is removed.
+// there, or in its place if he said that on something else, which is staged
+// where they were; anything else is removed.
 function unstage(i) {
-  const key = box.dataset.key, c = draftContent(key), part = c.staged[i];
-  const text = part.type === "text" ? (box.value.trim() ? `${part.text}\n\n${box.value}` : part.text) : box.value;
-  const why = change(key, { staged: c.staged.filter((_, j) => j !== i), text });
+  const key = box.dataset.key, c = draftContent(key), out = c.staged[i], has = box.value.trim() !== "";
+  const apart = has && out.type === "text" && !sameOn(out.on, c.on);
+  const text = out.type !== "text" ? box.value : has && !apart ? `${out.text}\n\n${box.value}` : out.text;
+  const why = change(key, { staged: c.staged.flatMap((b, j) => j !== i ? [b] : apart ? [saidOn(box.value, c.on)] : []), text, on: out.type === "text" ? out.on : c.on });
   if (why) return say(`Not changed: ${why}`, true);
   redraw(key, text);
   box.focus();
@@ -395,6 +409,7 @@ function renderParts() {
   parts.shown = asText(staged);
   parts.replaceChildren(...staged.map((b, i) => {
     const part = el("div", `part ${b.type}`);
+    if (b.on) part.append(thumb(b.on));
     if (b.type === "image") { const img = el("img"); img.src = `data:${b.source.media_type};base64,${b.source.data}`; part.append(img); }
     else part.append(el("div", "words", b.type === "text" ? b.text : b.title || b.type));
     const x = el("button", "x"); x.type = "button";

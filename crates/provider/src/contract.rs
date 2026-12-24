@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::content::blank;
+use crate::content::{TEXT_KEYS, blank};
 use harness_picture::{each_image, fit};
 
 /// The blocks the provider refuses a `cache_control` on: "messages.N.
@@ -75,6 +75,14 @@ pub fn refusal(request: &Value) -> Option<String> {
             if UNMARKABLE.contains(&kind.as_str()) && block.get("cache_control").is_some() {
                 return Some(format!(
                     "messages.{i}.content.{j}.{kind}.cache_control: Extra inputs are not permitted"
+                ));
+            }
+            if kind == "text"
+                && let Some(keys) = block.as_object()
+                && let Some(extra) = keys.keys().find(|k| !TEXT_KEYS.contains(&k.as_str()))
+            {
+                return Some(format!(
+                    "messages.{i}.content.{j}.text.{extra}: Extra inputs are not permitted"
                 ));
             }
             if kind == "document"

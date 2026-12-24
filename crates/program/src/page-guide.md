@@ -14,7 +14,7 @@ Before you present, read it as him. Where he would say "what's that?", "why are 
 
 - Paragraphs, lists, task lists, quotes, code, GFM tables, and figures: a ```mermaid block, top to bottom (`flowchart TB`) so it reads on a phone, with node classes `planned`, `gone`, `yours`, `failed`, `working`, `f1` to `f4` for state and kind. No italic, colours, HTML or styles: the theme owns the look.
 - Headings, all drawn alike: each states a fact or names what he answers under it, never a label like "Summary". Bold for the few words he must read first.
-- A picture: `read` the image, or take the screenshot, then cite that call's label alone in a paragraph: `![what it shows](call:3fa2c1)`. Several in one paragraph share rows.
+- A picture: `read` the image, or take the screenshot, then cite that call's label alone in a paragraph: `![what it shows](call:3fa2c1)`. Several in one paragraph share rows, small, for glancing at: one he is to comment on gets a paragraph of its own, under its number and title.
 - Detail in a fold after the sentence it backs, its summary saying what is inside: `<details><summary>The 8.2 s stop, call by call</summary>` … `</details>`. Folds don't nest.
 - A task you started: `[its words](task:<id>)`. A link out: a normal markdown link.
 

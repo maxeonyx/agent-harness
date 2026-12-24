@@ -3,6 +3,7 @@
 //!
 //! - [`render`]: what a request renders beyond the results it must, and
 //!   the wording of everything the harness says to a model.
+//! - [`looking`]: Max's words, with what filled his window as he said them.
 //! - [`carry`]: a compaction: what the agent is told before it packs, and
 //!   the message its new context opens with.
 //! - [`onward`]: what a task whose turn it is to send does next, from how
@@ -33,6 +34,7 @@ pub mod history;
 pub mod kept;
 pub mod letters;
 pub mod limit;
+pub mod looking;
 pub mod max;
 pub mod meta;
 pub mod onward;

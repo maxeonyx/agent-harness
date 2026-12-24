@@ -407,13 +407,10 @@ pub fn names(label: &str) -> impl Fn(ValueId) -> bool + use<> {
     move |words| words.0.0.first_chunk().copied().map(u32::from_be_bytes) == digits
 }
 
-/// Max's words as content blocks: his messages and answers are blocks
-/// already; a mandate he gave is plain text.
+/// Max's words as content blocks ([`crate::looking`]).
 pub fn words(bytes: &[u8]) -> Vec<String> {
-    match serde_json::from_slice::<Vec<Value>>(bytes) {
-        Ok(blocks) => blocks.iter().map(Value::to_string).collect(),
-        Err(_) => vec![text(&String::from_utf8_lossy(bytes))],
-    }
+    let parts = crate::looking::parts(bytes);
+    parts.into_iter().map(|p| p.block).collect()
 }
 
 /// The next request's new content: the blocks of the user message that
@@ -922,11 +919,11 @@ pub(crate) fn mandated(
     // so a face shows them as he wrote them.
     let (words, at) = (task.mandate.text, task.created.at);
     if let (Origin::Fork { from }, Scope::Max) = (&task.origin, task.scope) {
-        return vec![
+        let framing = [
             text(&forked_by_max(state, task, *from, &given, carried)),
             text(&wrote(state, words, at, &given)),
-            text(&said(values, words)),
         ];
+        return (framing.into_iter().chain(self::words(&values(words)))).collect();
     }
     let framing = match (task.origin.clone(), task.scope) {
         (Origin::Resume { .. }, Scope::Max)
@@ -941,7 +938,9 @@ pub(crate) fn mandated(
         (_, Scope::Spawn(_)) => None,
     };
     match framing {
-        Some(framing) => vec![text(&framing), text(&said(values, words))],
+        Some(framing) => ([text(&framing)].into_iter())
+            .chain(self::words(&values(words)))
+            .collect(),
         None => vec![text(&mandate(state, values, &given, task, carried))],
     }
 }
@@ -1610,7 +1609,7 @@ fn mandate(state: &State, values: Values, given: &str, task: &Task, carried: boo
     if let (Origin::Fork { .. }, Some(owner)) = (&task.origin, owner) {
         said_.push_str(&format!(
             "\n\n`{owner_name}`'s own mandate, for context only:\n{}",
-            said(values, owner.mandate.text)
+            crate::looking::plain(&values(owner.mandate.text))
         ));
         if owner.by.is_some()
             && let Some(grand) = state.owner(owner.id).and_then(|g| state.task(g))

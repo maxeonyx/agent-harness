@@ -5,6 +5,7 @@ import { chipDot, dress, trouble } from "./draw.js";
 import { flight, left } from "./camera.js";
 import { go } from "./card.js";
 import { dictate, editMessage, inform, micOn, modelName, notice, readOnly, say, sending, takeBack } from "./compose.js";
+import { sameOn, saidOn, thumb } from "./looking.js";
 import { layer, session } from "./blobs.js";
 import { hoverable } from "./hover.js";
 import { controlsOf, halt } from "./actions.js";
@@ -706,24 +707,25 @@ function entry(s, into, e, t, before, only) {
         into.append(run.el);
       } else if (his) {
         if (!run) {
-          const mine = run = { by: "max", el: el("div", "entry said"), bubble: null, files: [] };
+          const mine = run = { by: "max", el: el("div", "entry said"), bubble: null, on: null, said: [] };
           // His message: edit it, unless the agent finished and is read-only,
           // or it follows a compaction's report, which no response wrote and
           // the brain moves no task back to (`State::been_at`).
           const reported = before?.role === "assistant" && !before.response;
           if (!reported && !s.past && !readOnly(t) && !$(".moves", into)) {
             mine.el.append(moves([
-              ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, before?.id, mine.bubble?.textContent ?? "", mine.files)],
+              ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, before?.id, mine.said)],
             ]));
           }
           into.append(mine.el);
         }
         const add = (node) => { const m = $(".moves", run.el); m ? m.before(node) : run.el.append(node); return node; };
         if (b.type === "text") {
-          if (run.bubble) run.bubble.textContent += `\n${text}`;
-          else { run.bubble = add(el("div", "bubble", text)); run.bubble.title = clock(who.at); }
+          run.said.push(saidOn(text, who.on));
+          if (run.bubble && sameOn(run.on, who.on)) run.bubble.lastChild.appendData(`\n${text}`);
+          else { run.bubble = add(bubble(text, run.on = who.on)); run.bubble.title = clock(who.at); }
         } else {
-          run.files.push(b);
+          run.said.push(b);
           add(b.type === "image" ? image(b.source) : el("div", "bubble", named(b)));
         }
       } else if (who.by === "prompt") {
@@ -957,11 +959,21 @@ export const shrunk = () => scrollEl.getBoundingClientRect().height / scrollEl.o
 function said(text, when, cls = "") {
   const d = el("div", `entry said ${cls}`);
   const words = parse(text);
-  const body = Array.isArray(words) ? words.map((w) => w.text ?? named(w)).join("\n") : text;
-  const bubble = el("div", "bubble", body);
-  if (when) bubble.title = when;
-  d.append(bubble);
+  const parts = Array.isArray(words) ? words.map((w) => saidOn(w.text ?? named(w), w.on)) : [saidOn(text)];
+  for (const [i, p] of parts.entries()) {
+    if (i > 0 && sameOn(p.on, parts[i - 1].on)) { d.lastChild.lastChild.appendData(`\n${p.text}`); continue; }
+    const b = bubble(p.text, p.on);
+    if (when) b.title = when;
+    d.append(b);
+  }
   return d;
+}
+// Beside words he said on something, what it was.
+function bubble(text, on) {
+  const b = el("div", "bubble");
+  if (on) b.append(thumb(on));
+  b.append(text);
+  return b;
 }
 // A picture or file he sent, where only its name is shown.
 const named = (b) => `[${b.title || b.type}]`;

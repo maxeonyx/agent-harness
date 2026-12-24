@@ -71,7 +71,8 @@ pub(crate) fn refused(body: &[u8], message: &str) {
 /// made one it takes: an image too large or mislabelled is mended
 /// ([`fit`]); one that cannot be shown, or a document the API has
 /// [`refused`], is replaced by a text that says why;
-/// and a text with nothing in it is left out. Every other block keeps its
+/// a text with nothing in it is left out, and a text's keys the API doesn't
+/// know ([`TEXT_KEYS`]) are too. Every other block keeps its
 /// bytes, and the same content always comes out the same, so its cached
 /// prefix stays cached.
 pub(crate) fn acceptable(content: Vec<u8>) -> Vec<u8> {
@@ -185,11 +186,25 @@ pub(crate) fn blank(block: &Value) -> bool {
     block["type"] == "text" && block["text"].as_str().is_some_and(|t| t.trim().is_empty())
 }
 
-/// Makes `block` one the API takes if it is an image or a document it would
-/// refuse, or a tool result that holds one; whether that changed it. One that
+/// The keys the API takes on a text block. It refuses the request for any
+/// other: "messages.N.content.M.text.on: Extra inputs are not permitted". So a
+/// build that keeps something more on a part of what was said can be gone back
+/// from.
+pub(crate) const TEXT_KEYS: [&str; 4] = ["type", "text", "citations", "cache_control"];
+
+/// Makes `block` one the API takes if it is a text, an image or a document it
+/// would refuse, or a tool result that holds one; whether that changed it. One that
 /// cannot be shown becomes a text that says why.
 fn mend(block: &mut Value) -> bool {
     let shown = match block["type"].as_str() {
+        Some("text") => {
+            let Some(text) = block.as_object_mut() else {
+                return false;
+            };
+            let had = text.len();
+            text.retain(|key, _| TEXT_KEYS.contains(&key.as_str()));
+            return text.len() < had;
+        }
         Some("image") => fit(&mut block["source"]),
         Some("document") => Ok(false),
         Some("tool_result") => {

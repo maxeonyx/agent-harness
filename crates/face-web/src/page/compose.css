@@ -29,7 +29,8 @@
   .compose .part { display: flex; align-items: flex-start; gap: .4em; padding: .15em 0 .4em; margin-bottom: .4em; border-bottom: 1px solid var(--line); font: 15px/1.5 var(--sans); color: var(--ink); }
   .compose .part .words { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .compose .part.document .words { color: var(--muted); }
-  .compose .part img { max-height: 6em; max-width: 60%; border-radius: 6px; margin-right: auto; }
+  .compose .part > .on { flex: none; margin: .25em .3em 0 0; }
+  .compose .part.image img { max-height: 6em; max-width: 60%; border-radius: 6px; margin-right: auto; }
   .compose .part .x { --x: 9px; --plate: 6px; width: 22px; height: 22px; flex: none; }
   .compose textarea { display: block; width: 100%; min-width: 0; border: 0; outline: 0; resize: none; overflow: hidden; field-sizing: content; background: transparent; font: 15px/1.5 var(--sans); color: var(--ink); padding: .1em 0; }
   #panel.fresh .compose textarea { min-height: calc(2lh + .2em); }

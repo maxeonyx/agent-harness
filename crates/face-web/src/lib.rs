@@ -217,6 +217,7 @@ use harness_core::state::{Delivered, State};
 use harness_core::task::Task;
 use harness_face_tab::{FaceKey, FaceRow};
 use harness_program::history;
+use harness_program::looking::{self, By};
 use harness_substrate::Standing;
 use imbl::OrdMap;
 use serde::de::IgnoredAny;
@@ -1524,21 +1525,29 @@ fn authors(
     let mut out = BTreeMap::new();
     for Sent { messages, runs } in sent {
         // Each run's author, once per block, in block order across the
-        // request's messages.
+        // request's messages; and for Max's run, which of his words' parts,
+        // which end it, each block is.
         let mut each = runs.into_iter().flat_map(|(author, n)| {
-            let words = match &author {
-                Author::Max { words, .. } => blocks(*words).len().max(1),
-                _ => 0,
+            let parts = match &author {
+                Author::Max { words, .. } => looking::parts(&value(*words).unwrap_or_default()),
+                _ => Vec::new(),
             };
-            (0..n).map(move |i| (author.clone(), n - i <= words))
+            let labels = iter::repeat_with(|| By::Line).take(n.saturating_sub(parts.len()));
+            (labels.chain(parts.into_iter().map(|p| p.by)))
+                .take(n)
+                .map(move |by| (author.clone(), by))
+                .collect::<Vec<_>>()
         });
         for (id, content) in messages {
             let by: Vec<Value> = (0..blocks(content).len())
                 .map(|_| match each.next() {
                     None => Value::Null,
-                    Some((author, said)) => match author {
-                        Author::Max { at, .. } if said => json!({"by": "max", "at": at.0}),
-                        Author::Max { .. } => json!({"by": "label"}),
+                    Some((author, part)) => match author {
+                        Author::Max { at, .. } => match part {
+                            By::Line => json!({"by": "label"}),
+                            By::Max { on: None } => json!({"by": "max", "at": at.0}),
+                            By::Max { on } => json!({"by": "max", "at": at.0, "on": on}),
+                        },
                         Author::Harness => json!({"by": "harness"}),
                         Author::Call {
                             stopped,
