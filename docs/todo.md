@@ -136,6 +136,7 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 
 ## Docs and dev
 
+- **`demos/graph-upright/shots.mjs --with` draws the face's own layout twice.** Seen on 25 Dec: the layout given is never drawn, so its two halves come out the same and nothing says so. Probably the layout worker fetches `layout.js` itself, where `face.mjs` doesn't intercept it.
 - **Demos that miss things.** Those that grep log wording break when it is reworded. `log-crash` and `earlier-scroll` take the first answer from `/context` for the whole context, though each stops after about 96 KB: `demos/chat.mjs` reads on.
 - **Code for older builds and records, which can go once `home` is known to run a build from after 20 Dec 2026 and to have one as its `previous`:** `face-tab`'s rows from before pieces, the page's deletion of old kept rows (`tab.js`) and its reading around an entry without the face's help (`log.js`), the face's `/versions` answer, `Focus::unfolded`, a link that doesn't say `&hold`, `&focus` or `&folds` (`face-web/src/link.rs`, with `Progress::Chunk` and the page's `can.hold`, `can.focus` and `can.folds` in `tab.js`), and in `limb-machine/src/relaunch.rs` what `Running::hands_over` false takes (with it go the inode in `linked`, `stop`, and the drop-in in `start`), `predates`, and `Scratch::chat`'s waiting for roles, which `act` does itself since 22 Dec.
 - **`Start.awaits`** is always empty, and the fold refuses anything in it. Delete the field once no build that needs it in a record could still be gone back to.
