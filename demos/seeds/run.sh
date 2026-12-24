@@ -121,13 +121,16 @@ up --seed-every 20
 echo 9 >"$disk/slow"
 kept=$(grep -c "kept a seed of its state" "$at/brain.log")
 until_record $(($(ask "SELECT max(n) FROM seed") + 20))
-# It talks all the while, so records commit whatever the seed is doing.
-for turn in $(seq 60); do
-    if (($(grep -c "kept a seed of its state" "$at/brain.log") > kept)); then break; fi
+# It talks all the while, so records commit whatever the seed is doing, for
+# as long as the seed's two syncs take: far less than the two minutes it has.
+turn=0
+until=$((SECONDS + 120))
+while (($(grep -c "kept a seed of its state" "$at/brain.log") == kept)); do
+    ((SECONDS < until)) || fail "no seed was kept on the slow disk"
+    turn=$((turn + 1))
     drive say "$chat" "say Slow $turn." >/dev/null
     drive settle "$chat" --timeout 60 >/dev/null
 done
-(($(grep -c "kept a seed of its state" "$at/brain.log") > kept)) || fail "no seed was kept on the slow disk"
 rm "$disk/slow"
 # One may have fallen due since: it ends once its sync does.
 for _ in $(seq 300); do [[ -n $(writing) ]] || break; sleep 0.1; done
