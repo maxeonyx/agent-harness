@@ -39,17 +39,6 @@
 //!   and tries again at the notification poll's interval, or at a rate
 //!   limit's reset.
 //!
-//! ```mermaid
-//! flowchart LR
-//!   rows[watch row: things at the versions held] --> set
-//!   n[GET /notifications, If-Modified-Since] -->|200| p
-//!   t[every 10 min, a new thing, after Unseen] --> p
-//!   p[searches: names only] --> q[pull requests, 10 a query] --> set[rules.rs: Says per PR]
-//!   set -->|Reading where Says differs| rec[(brain)]
-//!   set -->|Sweep: confirmed, unread, account| rec
-//!   n -->|401, 403, rate limit, network| u[Sweep: Unseen] --> rec
-//! ```
-//!
 //! The token is the output of a command (`gh auth token` by default),
 //! run before each pass, so signing in again with `gh` is picked up
 //! within a poll, without a restart. It goes only into the

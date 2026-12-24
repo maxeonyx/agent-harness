@@ -2,19 +2,6 @@
 //! each agent is given, and how what Max says about the look reaches the
 //! agent that keeps it.
 //!
-//! ```mermaid
-//! flowchart LR
-//!   max["Max, reading a page"] -->|"his words, to whoever he tells"| f[("Feedback, open")]
-//!   tab["His tab"] -->|"a ground failed"| f
-//!   f -->|wakes| k["Design keeper"]
-//!   k --> art["Art agent: themes, grounds"]
-//!   k --> lang["Language agent: type, marks, components"]
-//!   k --> rep["Report agent: the guide"]
-//!   art & lang & rep --> adv["Critic, then max-advocate"]
-//!   k -->|"merged, Answered"| d[("Design")]
-//!   d --> pages["Every page, from its next open"]
-//! ```
-//!
 //! Not yet folded: see [`crate::page`].
 
 use serde::{Deserialize, Serialize};

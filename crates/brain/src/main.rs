@@ -64,35 +64,42 @@
 //! # Processes and seams
 //!
 //! What runs where, and what crosses each seam. The brain's own limb is the
-//! brain itself, and its `web` set runs inside the provider's responses.
+//! brain itself, so its own tool sets run in its process, but for a page of
+//! the web, which a process of its own reads.
 //!
 //! ```mermaid
+//! ---
+//! title: "What runs where, and what is kept there"
+//! ---
 //! flowchart TB
 //!   subgraph tab["Max's tabs, PC or phone"]
-//!     page["The page, running harness-face-tab as wasm<br/>its own records in IndexedDB"]
+//!     page["The page, running harness-face-tab as wasm<br/>Its own records in IndexedDB"]
 //!   end
 //!   subgraph brain["harness-brain, one process"]
-//!     face["Face<br/>HTTPS and WebSockets"]
-//!     fold["Decider<br/>folds every replica's records"]
-//!     todo["To-do list<br/>requests, calls, scopes"]
+//!     face["Face<br/>HTTP and WebSockets,<br/>behind a proxy with TLS"]
+//!     fold["Decider<br/>Folds every replica's records"]
+//!     todo["To-do list<br/>Requests, calls, scopes"]
 //!     roles["Role files reader, on a thread"]
 //!   end
-//!   db[("The brain's SQLite file<br/>records and values")]
-//!   subgraph limbs["The limb on each machine: harness-limb serve, one process"]
-//!     ws["workspace: shells and files<br/>in each agent's working directory"]
-//!     other["config, browser"]
-//!     ldb[("Its state directory<br/>lock, socket, SQLite records")]
+//!   db[("The brain's SQLite file<br/>Records and values")]
+//!   subgraph limbs["The limb: harness-limb serve"]
+//!     ws["Workspace: shells and files<br/>in each agent's working directory"]
+//!     other["Config, browser,<br/>transcripts, GitHub"]
+//!     ldb[("Its state directory<br/>Lock, socket, SQLite records")]
 //!   end
 //!   api["Anthropic<br/>Messages API, speech-to-text"]
-//!   page <-->|"/link WebSocket: records up; rows, live progress down"| face
-//!   face <-->|"records in; folded state out"| fold
-//!   face -.->|value bytes| db
+//!   web["The public web"]
+//!   page <-->|"/link WebSocket:<br/>records up, rows and live progress down"| face
+//!   page -->|"What a chat says, read<br/>through its service worker"| face
+//!   face <-->|"Records in, folded state out"| fold
+//!   face -.->|"Value bytes"| db
 //!   fold <--> db
-//!   roles -->|"each new reading, over a channel"| fold
+//!   roles -->|"Each new reading"| fold
 //!   fold --> todo
-//!   todo <-->|"attach: stdin and stdout"| limbs
-//!   todo -->|"requests, a socket each"| api
-//!   face -->|dictation| api
+//!   todo <-->|"harness-limb attach:<br/>calls down, records up"| limbs
+//!   todo -->|"Requests, a socket each"| api
+//!   todo -->|"A page an agent reads,<br/>a process each"| web
+//!   face -->|"Dictation"| api
 //! ```
 //!
 //! # A real turn
@@ -111,26 +118,26 @@
 //!   participant api as Anthropic
 //!   participant limb as A limb
 //!   page->>face: Max presses Send: a Draft Send record goes up the link<br/>/link, from compose.js submit
-//!   face->>brain: the record becomes a brain event<br/>Event::Tab: Brain::include
-//!   Note over brain: the words are folded in as a delivery, and the waiting task is Ready<br/>State::send_words, Task::deliver<br/>Brain::work: State::todo says Todo::Send
-//!   brain->>brain: record that a request is sent<br/>Brain::send: ModelCallEvent::Sent
-//!   brain->>req: start a thread to make the request<br/>thread::spawn: Client::send
+//!   face->>brain: The record becomes a brain event<br/>Event::Tab: Brain::include
+//!   Note over brain: The words are folded in as a delivery, and the waiting task is Ready<br/>State::send_words, Task::deliver<br/>Brain::work: State::todo says Todo::Send
+//!   brain->>brain: Record that a request is sent<br/>Brain::send: ModelCallEvent::Sent
+//!   brain->>req: Start a thread to make the request<br/>thread::spawn: Client::send
 //!   req->>api: POST /v1/messages, streaming
 //!   api-->>req: message_start
-//!   req->>brain: the first byte has arrived<br/>Event::FirstByte: Brain::first_byte
-//!   api-->>req: the response, as it is written
-//!   req-->>face: the words as they come, never a fact<br/>Live::Model chunks
-//!   req->>brain: the response is complete<br/>Event::Finished: Brain::finished
-//!   Note over brain: one batch: a call is made for each tool use, then the request ends and the task is Acting<br/>CallEvent::Made (Brain::tool_uses), ModelCallEvent::Ended
-//!   brain->>limb: send the call to its limb<br/>Todo::Dispatch: Brain::dispatch, CallEvent::Dispatched<br/>the call's row goes down the link in Brain::publish
-//!   limb->>limb: run the call<br/>Calls::call
-//!   limb->>brain: the call's result<br/>Voice::settle: CallEvent::Settled, in at Brain::heard
-//!   Note over brain: the round is over, and the task is Ready<br/>Task::settled
-//!   brain->>req: send the next request, with the result<br/>Todo::Send: Brain::send
-//!   req->>brain: the model ends its turn<br/>Brain::finished: Stop::EndTurn
-//!   Note over brain: the task waits for Max<br/>Task::turn_ended
-//!   brain-->>face: publish the folded state<br/>Brain::publish
-//!   face-->>page: the rows that changed<br/>/link
+//!   req->>brain: The first byte has arrived<br/>Event::FirstByte: Brain::first_byte
+//!   api-->>req: The response, as it is written
+//!   req-->>face: The words as they come, never a fact<br/>Live::Model chunks
+//!   req->>brain: The response is complete<br/>Event::Finished: Brain::finished
+//!   Note over brain: One batch: a call is made for each tool use, then the request ends and the task is Acting<br/>CallEvent::Made (Brain::tool_uses), ModelCallEvent::Ended
+//!   brain->>limb: Send the call to its limb<br/>Todo::Dispatch: Brain::dispatch, CallEvent::Dispatched<br/>the call's row goes down the link in Brain::publish
+//!   limb->>limb: Run the call<br/>Calls::call
+//!   limb->>brain: The call's result<br/>Voice::settle: CallEvent::Settled, in at Brain::heard
+//!   Note over brain: The round is over, and the task is Ready<br/>Task::settled
+//!   brain->>req: Send the next request, with the result<br/>Todo::Send: Brain::send
+//!   req->>brain: The model ends its turn<br/>Brain::finished: Stop::EndTurn
+//!   Note over brain: The task waits for Max<br/>Task::turn_ended
+//!   brain-->>face: Publish the folded state<br/>Brain::publish
+//!   face-->>page: The rows that changed<br/>/link
 //! ```
 //!
 //! # Stopping a task
@@ -148,49 +155,44 @@
 //!   participant limb as A limb
 //!   participant tree as The call's processes
 //!   page->>brain: Max stops the task, giving it two minutes<br/>TaskEvent::Drain, Drain::Abandon by Max
-//!   Note over brain: the task is draining, with a deadline<br/>Task::event: Draining::Abandoning, and State::todo reads the stop off it
-//!   par its request in flight, Phase::Thinking
-//!     brain->>req: cut the request now<br/>Todo::Cut: Cancel::now
-//!     req->>brain: the request ends, cut<br/>Brain::finished: Ending::Cut
-//!   and each call it waits on, in its round or in the background
-//!     brain->>limb: ask the limb to stop the call, by the deadline<br/>Todo::Interrupt: Brain::interrupt, CallEvent::Stopping
-//!     limb->>tree: end the call's processes: SIGTERM now, SIGKILL at the deadline<br/>Calls::call: Cancel::request, shell::run: Group::end
-//!     limb->>brain: the call settles as interrupted<br/>Voice::settle: Outcome::Interrupted
-//!   and each member of a scope it owns
-//!     brain->>brain: stop the member, giving it three quarters of the time left<br/>Todo::Abandon: Brain::stop_member, Drain::Abandon by Owner
-//!     Note over brain: each member then goes through this same diagram
-//!     brain->>brain: settle the calls its scope still holds<br/>Todo::Settle: Brain::settle_scope
+//!   Note over brain: The task is draining, with a deadline<br/>Task::event: Draining::Abandoning, and State::todo reads the stop off it
+//!   par Its request in flight, Phase::Thinking
+//!     brain->>req: Cut the request now<br/>Todo::Cut: Cancel::now
+//!     req->>brain: The request ends, cut<br/>Brain::finished: Ending::Cut
+//!   and Each call it waits on, in its round or in the background
+//!     brain->>limb: Ask the limb to stop the call, by the deadline<br/>Todo::Interrupt: Brain::interrupt, CallEvent::Stopping
+//!     limb->>tree: End the call's processes: SIGTERM now, SIGKILL at the deadline<br/>Calls::call: Cancel::request, shell::run: Group::end
+//!     limb->>brain: The call settles as interrupted<br/>Voice::settle: Outcome::Interrupted
+//!   and Each member of a scope it owns
+//!     brain->>brain: Stop the member, giving it three quarters of the time left<br/>Todo::Abandon: Brain::stop_member, Drain::Abandon by Owner
+//!     Note over brain: Each member then goes through this same diagram
+//!     brain->>brain: Settle the calls its scope still holds<br/>Todo::Settle: Brain::settle_scope
 //!   end
-//!   Note over brain: nothing of its round is left<br/>Task::drained
-//!   brain->>brain: ask for a tidy-up turn<br/>Todo::Tidy: Prompt::Tidy
-//!   brain->>req: send that turn, its one last request<br/>Todo::Send
-//!   req->>brain: the model ends the turn<br/>Brain::finished: Stop::EndTurn
-//!   Note over brain: the task ends as abandoned, with its report<br/>Task::turn_ended: Outcome::Abandoned<br/>At the deadline instead, Todo::Expire: TaskEvent::Expired ends it with no report<br/>"End now" is the same stop with no time left, Drain::Abandon within 0: no tidy-up turn, no report
+//!   Note over brain: Nothing of its round is left<br/>Task::drained
+//!   brain->>brain: Ask for a tidy-up turn<br/>Todo::Tidy: Prompt::Tidy
+//!   brain->>req: Send that turn, its one last request<br/>Todo::Send
+//!   req->>brain: The model ends the turn<br/>Brain::finished: Stop::EndTurn
+//!   Note over brain: The task ends as abandoned, with its report<br/>Task::turn_ended: Outcome::Abandoned<br/>At the deadline instead, Todo::Expire: TaskEvent::Expired ends it with no report<br/>"End now" is the same stop with no time left, Drain::Abandon within 0: no tidy-up turn, no report
 //! ```
 //!
-//! # A usage fetch
+//! # What stops when the brain does
 //!
-//! Max's click on the usage gauges. The same numbers arrive for free in the headers of every response (the quota of `ModelCallEvent::Ended`), and the view shows whichever is newer.
+//! A task is never stopped by the brain stopping: it is where the record left it, and the next brain carries it on ([`State::todo`](harness_core::state::State::todo)). What can be lost is what was under way: a reply an agent was being sent, which is asked for again (`Todo::Lost`, or a cut request's `Task::drained`), and a command, whose agent is told it was ended, or, where the limb was cut off with it, that it may have run (`harness_limb::Calls::call`). Commands outlive the brain because a limb is no part of its service. `Brain::signal` begins a stop, telling one for good apart by systemd's job (`stopped_for_good`), and `Brain::down` says when it is over. The times are [`harness_program::policy::DRAIN`], [`harness_program::policy::MACHINE_DRAIN`] and [`laps::HUNG`].
 //!
 //! ```mermaid
 //! ---
-//! title: "A usage fetch: Max asks for the plan's usage"
+//! title: "What stops when the brain does (red: work is lost)"
 //! ---
-//! sequenceDiagram
-//!   participant page as Max's page
-//!   participant brain as The brain
-//!   participant th as Reading thread
-//!   participant api as Anthropic
-//!   page->>brain: Max clicks the gauges: a call to the usage tool on the brain's limb<br/>CallEvent::Made: Caller::Max, chrome.js refreshUsage
-//!   Note over brain: the call is due, and the brain runs it itself<br/>State::todo: Todo::Dispatch, by its tool's name
-//!   brain->>brain: record it as dispatched<br/>Brain::dispatch: Brain::read_usage: CallEvent::Dispatched
-//!   brain->>th: start a thread to ask Anthropic<br/>thread::spawn: Client::usage
-//!   th->>api: GET /api/oauth/usage, with the login's bearer token
-//!   api-->>th: each window's utilization and resets_at
-//!   th->>brain: the reading has arrived<br/>Event::Usage: Brain::read
-//!   Note over brain: the values and the call's result are recorded in one batch, or the call fails and says why<br/>web::usage and CallEvent::Settled, or Brain::fail_call
-//!   brain-->>page: the view's usage<br/>Brain::publish: view.usage, from face-web's view::usage
-//!   Note over page: chrome.js renderUsage
+//! flowchart LR
+//!   deploy(["A deploy"]) --> c1["Commands run on"] --> r1["Replies finish,<br/>for up to 5 min"] --> n1["The new build takes over,<br/>and the page stays up"]
+//!   restart(["Its service is restarted"]) --> c2["Commands run on"] --> r2["Replies finish,<br/>for up to 5 min"] --> n2["It starts again,<br/>and the page is away for seconds"]
+//!   crash(["It crashes,<br/>or hangs for 10 min"]) --> c3["Commands run on"] --> r3["Replies are lost"] --> n3["It starts again,<br/>and the page is away for seconds"]
+//!   stop(["Its service is stopped"]) --> c4["Commands are ended"] --> r4["Replies finish,<br/>for up to 5 min"] --> n4["It waits to be started"]
+//!   off(["The computer<br/>shuts down"]) --> c5["Commands are ended"] --> r5["Replies get 10 s"] --> n5["It starts with the computer"]
+//!   power(["The power goes"]) --> c6["Commands are cut off"] --> r6["Replies are lost"] --> n6["It starts with the computer"]
+//!   n1 & n2 & n3 & n4 & n5 & n6 --> on(["Every agent carries on"])
+//!   classDef lost stroke:#c0392b,stroke-width:3px
+//!   class r3,c4,c5,r5,c6,r6 lost
 //! ```
 
 #[macro_use]

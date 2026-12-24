@@ -81,12 +81,13 @@
 //! per profile (`demos/edge-keeper`).
 //!
 //! ```mermaid
+//! ---
+//! title: "How agents reach Max's own Edge"
+//! ---
 //! flowchart LR
-//!     C1[client: browser:max] -- harness-edge connect --> L[Listener]
-//!     C2[client: browser:kibra] -- harness-edge connect --> L
-//!     L --> K[keeper thread: views, sessions, owned tabs]
-//!     P[Platform: watch, start, allow, profiles] --> K
-//!     K -- one CDP websocket --> E[Edge]
+//!   C1["An agent's browser:max<br/>on any brain's limb"] -->|"harness-edge connect"| K
+//!   C2["An agent's browser:kibra<br/>on any brain's limb"] -->|"harness-edge connect"| K
+//!   K["The Edge keeper, on Max's PC<br/>Shows each only its own profile's tabs"] -->|"One connection,<br/>allowed once each time Edge starts"| E["Max's Edge"]
 //! ```
 
 use std::time::Duration;

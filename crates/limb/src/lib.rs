@@ -39,30 +39,50 @@
 //!
 //! ```mermaid
 //! ---
-//! title: "A limb's setup: from Todo::Connect to a limb the brain can use"
+//! title: "What a new agent waits for: the brain reaching the limb it works on"
 //! ---
 //! sequenceDiagram
 //!   participant brain as The brain
 //!   participant attach as attach LIMB
 //!   participant serve as serve LIMB, the limb
 //!   participant sets as Its tool sets
-//!   Note over brain: a task needs a limb that is not connected<br/>State::todo: Todo::Connect
-//!   brain->>attach: start the link, whose stdin and stdout are the brain's end<br/>harness-limb attach LIMB
-//!   attach->>attach: look for the limb's socket<br/>attach::run: State::enter, connect
-//!   alt nothing is listening
-//!     attach->>serve: start the limb in harness-limb-LIMB.scope, if there is a user manager<br/>attach::start: serve LIMB
-//!     serve->>serve: detach below a reaper, take the lock, open its records, listen on the socket<br/>serve::run: setsid, reaper, Instance::open
-//!     attach->>serve: connect, tried every 50 ms for up to 30 s
-//!   else a limb already runs, as it does after a brain restart
-//!     attach->>serve: connect
+//!   Note over brain: A task needs a limb that is not connected<br/>State::todo: Todo::Connect
+//!   brain->>attach: Start the link, whose stdin and stdout are the brain's end<br/>harness-limb attach LIMB
+//!   attach->>attach: Look for the limb's socket<br/>attach::run: State::enter, connect
+//!   alt Nothing is listening
+//!     attach->>serve: Start the limb in harness-limb-LIMB.scope, if there is a user manager<br/>attach::start: serve LIMB
+//!     serve->>serve: Detach below a reaper, take the lock, listen on the socket, open its records<br/>serve::run: setsid, reaper, Instance::open
+//!     attach->>serve: Connect, tried every 50 ms for up to 30 s
+//!   else A limb already runs, as it does after a brain restart
+//!     attach->>serve: Connect
 //!   end
-//!   serve->>brain: the limb says Hello<br/>Hello, through attach::relay
-//!   brain->>serve: a whole view, with LimbRow::Definition and a LimbRow::Workdir per directory
-//!   Note over serve: that connection is now the link<br/>Instance::apply
-//!   serve->>sets: open each offer's set on its own; hand every set the rows<br/>Instance::define, ToolSet::apply
-//!   sets->>brain: the workspace prepares each directory on a thread of its own, and says what it found<br/>Fact::Workdir
-//!   serve->>brain: the limb describes its sets, a record on the link<br/>Fact::Described
+//!   serve->>brain: The limb says Hello<br/>Hello, through attach::relay
+//!   brain->>serve: A whole view, with LimbRow::Definition and a LimbRow::Workdir per directory
+//!   Note over serve: That connection is now the link<br/>Instance::apply
+//!   serve->>sets: Open each offer's set on its own, then hand every set the rows<br/>Instance::define, ToolSet::apply
+//!   serve->>brain: The limb describes its sets, a record on the link<br/>Fact::Described
+//!   sets->>brain: The workspace prepares each directory on a thread of its own, and says what it found<br/>Fact::Workdir
 //!   Note over brain: State::reached is now true, and a task whose directory is Ready can be rooted
+//! ```
+//!
+//! # Each call at most once
+//!
+//! A push or an email sent twice is worse than one an agent has to look into. So a call is marked on disk before it has any effect, its outcome is stored before it stops running, and the brain may send its row any number of times: after a lost link, or a crash of either end ([`Calls`]). A row that asks for a stop ends a running call, and settles one that isn't running: interrupted if it never began, else unknown. A limb shutting down or moving onto another build begins nothing, and leaves the row for the next.
+//!
+//! ```mermaid
+//! ---
+//! title: "Could a command run twice?"
+//! ---
+//! flowchart TB
+//!   row(["The brain sends a call,<br/>and again on every new link"]) --> running{"Is it running?"}
+//!   running -->|"Yes"| leave["It runs on"]
+//!   running -->|"No"| settled{"Did it end, unheard<br/>by the brain?"}
+//!   settled -->|"Yes"| ship["The brain is sent<br/>the outcome it had"]
+//!   settled -->|"No"| marked{"Is it marked<br/>as begun?"}
+//!   marked -->|"Yes: the limb was<br/>cut off running it"| unknown["Never run again: its agent<br/>is told it may have run"]
+//!   marked -->|"Yes, but its tool is<br/>safe to repeat"| wait
+//!   marked -->|"No"| wait["It waits for the calls<br/>its agent wrote before it"]
+//!   wait --> mark["Marked as begun, on disk"] --> run["It runs"] --> log["Its outcome is stored, then sent"]
 //! ```
 
 #[macro_use]

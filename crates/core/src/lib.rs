@@ -212,20 +212,20 @@
 //! ---
 //! flowchart LR
 //!   created(["TaskEvent::Created"])
-//!   created -->|"a new task:<br/>Origin::Fresh"| Starting
-//!   created -->|"a fork, a resumed task or an aside:<br/>Origin::Fork, Resume or Aside"| Live
-//!   Starting -->|"its limb is reached, so it is rooted:<br/>Move::Root: Task::root, after Todo::Root"| Live
+//!   created -->|"A new task:<br/>Origin::Fresh"| Starting
+//!   created -->|"A fork, a resumed task or an aside:<br/>Origin::Fork, Resume or Aside"| Live
+//!   Starting -->|"Its limb is reached, so it is rooted:<br/>Move::Root: Task::root, after Todo::Root"| Live
 //!   subgraph done["Life::Done, by Outcome"]
 //!     Result
 //!     Abandoned
 //!     Failed
 //!   end
-//!   Starting -->|"stopped before it began:<br/>Drain::Abandon"| Abandoned
-//!   Starting -->|"failed before it began:<br/>Drain::Fail"| Failed
-//!   Live -->|"an autonomous or closing task's turn ended, with nothing running:<br/>Task::turn_ended"| Result
-//!   Live -->|"the tidy-up turn ended, with a report:<br/>Task::turn_ended"| Abandoned
-//!   Live -->|"stopped hard, with no report:<br/>Task::drained"| Abandoned
-//!   Live -->|"failed:<br/>Task::drained: Drain::Fail"| Failed
+//!   Starting -->|"Stopped before it began:<br/>Drain::Abandon"| Abandoned
+//!   Starting -->|"Failed before it began:<br/>Drain::Fail"| Failed
+//!   Live -->|"An autonomous or closing task's turn ended, with nothing running:<br/>Task::turn_ended"| Result
+//!   Live -->|"The tidy-up turn ended, with a report:<br/>Task::turn_ended"| Abandoned
+//!   Live -->|"Stopped hard, with no report:<br/>Task::drained"| Abandoned
+//!   Live -->|"Failed:<br/>Task::drained: Drain::Fail"| Failed
 //! ```
 //!
 //! ```mermaid
@@ -233,23 +233,26 @@
 //! title: "Phase: whose move it is while a task is live"
 //! ---
 //! flowchart TB
-//!   Ready -->|"a request is sent:<br/>ModelCallEvent::Sent, after Todo::Send"| Thinking
-//!   Thinking -->|"the response has tool uses:<br/>Ended: Responded"| Acting
-//!   Acting -->|"the last call settled:<br/>Task::settled"| Ready
-//!   Thinking -->|"the request did not finish a turn:<br/>Ended: Failed, Limited, SignedOut, Cut, Lost or another Stop<br/>Task::drained"| Ready
-//!   Thinking -->|"the turn ended, with words or news already waiting:<br/>Task::turn_ended"| Ready
-//!   Thinking -->|"the turn ended in a user-facing task:<br/>Task::turn_ended"| AwaitingMax
-//!   Thinking -->|"the turn ended in a standing task,<br/>or in an autonomous or closing one with a background call running:<br/>Task::turn_ended"| Listening
-//!   Thinking -->|"Max stopped it: the request is cut<br/>Drain::Stop, Task::drained"| Stopped
-//!   Acting -->|"Max stopped it, and its round's calls have stopped:<br/>Drain::Stop, Task::drained"| Stopped
-//!   Acting -->|"Max interrupted, his words waiting: the round moves to the background<br/>Drain::Interrupt, Task::drained"| Ready
-//!   Ready -->|"the harness cannot carry a chat on:<br/>TaskEvent::Stuck"| AwaitingMax
-//!   AwaitingMax -->|"Max's words or other news arrive:<br/>Task::woken, woken_by"| Ready
-//!   Listening -->|"words, news, or a background call settling:<br/>Task::woken, woken_by"| Ready
-//!   Stopped -->|"his new words, an interrupt sending what he queued, or a move back:<br/>Task::deliver, Drain::Interrupt, Task::back"| Ready
+//!   Ready -->|"Its request is sent:<br/>Todo::Send, ModelCallEvent::Sent"| Thinking
+//!   Thinking -->|"The response uses tools"| Acting
+//!   Thinking -->|"The request failed, was cut,<br/>or stopped short:<br/>Task::drained"| Ready
+//!   Acting -->|"Its round is over:<br/>each call settled, or moved<br/>to the background (words, an<br/>interrupt, its time limit):<br/>Task::settled"| Ready
+//!   Thinking -->|"The response uses none"| turn
+//!   Acting -->|"The round presented a page"| turn
+//!   Ready -->|"It compacted, with a report"| turn
+//!   turn(["The turn ends: Task::turn_ended"])
+//!   turn -->|"Words or news already wait"| Ready
+//!   turn -->|"A chat"| AwaitingMax
+//!   turn -->|"A standing task, or one<br/>that would be done, but<br/>background work runs"| Listening
+//!   turn -->|"An agent, or a chat<br/>Max called done"| Done(["Life::Done"])
+//!   Ready -->|"The harness cannot carry a chat on:<br/>TaskEvent::Stuck"| AwaitingMax
+//!   AwaitingMax -->|"Words, news, or background work ending:<br/>Task::woken"| Ready
+//!   Listening -->|"Words, news, or background work ending:<br/>Task::woken"| Ready
+//!   stop(["Max stops it, whatever it is doing:<br/>Drain::Stop"]) --> Stopped
+//!   Stopped -->|"His new words, or an interrupt<br/>sending those that wait:<br/>Task::deliver, Drain::Interrupt"| Ready
 //! ```
 //!
-//! `Task::turn_ended` and `Task::drained` decide what follows a round, so every path out of one goes through them; a compaction with a report ends a turn the same way. A drain ([`task::Drain`]) replaces what `Task::drained` would do: `Drain::Stop` goes to Stopped and `Drain::Interrupt` to Ready (an interrupt's cut request is the Thinking-to-Ready edge), `Drain::ToMax`, before them, to AwaitingMax, `Drain::Abandon` is drawn in the brain's "Stopping a task", and `Drain::Fail` interrupts its calls and ends the task Failed once they have settled. A compaction without a report keeps the phase, a change of mode makes a waiting task choose its wait again (`Task::wait`), and a move back (`Task::back`) puts a waiting task in Ready, or in AwaitingMax when it lands on a turn's end; none of these is drawn. Max taking his unread words back can leave a task Ready with nothing to say: `State::phase` reads that as the wait it is, so no request is sent.
+//! `Task::turn_ended` and `Task::drained` decide what follows a round, so every path out of one goes through them. A drain ([`task::Drain`]) replaces what `Task::drained` would do: `Drain::Stop` goes to Stopped and `Drain::Interrupt` to Ready (an interrupt's cut request is the Thinking-to-Ready edge), `Drain::ToMax`, before them, to AwaitingMax, `Drain::Abandon` is drawn in the brain's "Stopping a task", and `Drain::Fail` interrupts its calls and ends the task Failed once they have settled. A compaction without a report keeps the phase, a change of mode makes a waiting task choose its wait again (`Task::wait`), and a move back (`Task::back`) puts a waiting task in Ready, or in AwaitingMax when it lands on a turn's end; none of these is drawn. Max taking his unread words back can leave a task Ready with nothing to say: `State::phase` reads that as the wait it is, so no request is sent.
 //!
 //! # Lifecycle of a request
 //!
@@ -257,22 +260,23 @@
 //!
 //! ```mermaid
 //! ---
-//! title: "Request: from Todo::Send to what its ending does to the task"
+//! title: "A request: how it can end, and what its task does next"
 //! ---
 //! flowchart LR
-//!   send["a request is due:<br/>Todo::Send, Brain::send"] -->|"ModelCallEvent::Sent"| Sent
-//!   Sent -->|"the first byte arrives:<br/>message_start, Brain::first_byte"| Streaming["FirstByte"]
-//!   Sent -->|"the stream ends:<br/>Brain::finished"| ended
-//!   Streaming -->|"the stream ends:<br/>Brain::finished"| ended
-//!   Sent -.->|"an earlier brain's request, no end seen:<br/>Todo::Lost"| ended
+//!   send["A request is due:<br/>Todo::Send, Brain::send"] -->|"ModelCallEvent::Sent"| Sent
+//!   Sent -->|"The first byte arrives:<br/>message_start, Brain::first_byte"| Streaming["FirstByte"]
+//!   Sent -->|"The stream ends:<br/>Brain::finished"| ended
+//!   Streaming -->|"The stream ends:<br/>Brain::finished"| ended
+//!   Sent -.->|"An earlier brain's request, no end seen:<br/>Todo::Lost"| ended
+//!   Streaming -.->|"The same:<br/>Todo::Lost"| ended
 //!   ended{{"ModelCallEvent::Ended"}}
 //!   ended -->|"Responded, with tool uses"| acting["Task: Acting<br/>CallEvent::Made, in the same batch"]
 //!   ended -->|"Responded, Stop::EndTurn, no tool uses"| turn["Task::turn_ended"]
-//!   ended -->|"Responded, another Stop"| short["Task: Ready<br/>Brain::send: ContextWindow roots anew, Refused goes back<br/>MaxTokens, PauseTurn: Note::Continue"]
-//!   ended -->|"Failed"| failed["Task: Ready, failures + 1<br/>resend after backoff_ms, or the retry time if later,<br/>or, rejected, TaskEvent::Stuck in a chat and Drain::Fail in an agent"]
+//!   ended -->|"Responded, another Stop"| short["Task: Ready<br/>ContextWindow: starts afresh<br/>Refused: goes back, or starts afresh<br/>MaxTokens, PauseTurn: Note::Continue"]
+//!   ended -->|"Failed"| failed["Task: Ready, failures + 1<br/>sent again after backoff_ms, or at the retry time if later<br/>Rejected: starts afresh, or gives up:<br/>TaskEvent::Stuck in a chat, Drain::Fail in an agent"]
 //!   ended -->|"Limited until"| limited["Task: Ready<br/>Hold::Limited: no Todo::Send until then,<br/>or Fact::LimitLifted"]
 //!   ended -->|"SignedOut"| signedout["Task: Ready<br/>Hold::SignedOut: no Todo::Send, Todo::SignIn<br/>until Fact::SignedIn"]
-//!   ended -->|"Cut: Todo::Cut"| cut["Task::drained<br/>abandon, interrupt, or shutdown"]
+//!   ended -->|"Cut: Todo::Cut"| cut["Task::drained<br/>stop, interrupt, abandon or shutdown"]
 //!   ended -->|"Lost"| lost["Task: Ready<br/>sent again"]
 //! ```
 //!
@@ -282,20 +286,20 @@
 //!
 //! ```mermaid
 //! ---
-//! title: "Call: from CallEvent::Made to CallEvent::Settled"
+//! title: "A call: from being made to its outcome"
 //! ---
 //! flowchart LR
 //!   made(["CallEvent::Made"]) --> Made
-//!   Made -->|"its limb is asked to run it:<br/>Todo::Dispatch, Brain::dispatch"| Dispatched
-//!   Made -->|"no such tool, so it fails:<br/>Todo::Unroutable"| Settled
-//!   Made -->|"stopped before it was sent:<br/>Todo::Interrupt, Interrupted"| Settled
-//!   Dispatched -->|"a call on a machine's limb is stopped:<br/>Todo::Interrupt, Brain::interrupt"| Stopping
-//!   Dispatched -->|"a call on a machine's limb is stopped, its limb not connected:<br/>Todo::Interrupt, Unknown"| Settled
-//!   Dispatched -->|"it ran: a limb, Voice::settle,<br/>or the brain, spawn, read, settle_scope"| Settled
-//!   Dispatched -.->|"Max wrote while its round waited:<br/>Todo::Background, CallEvent::Backgrounded;<br/>its tool use is answered, it runs on"| Dispatched
+//!   Made -->|"Its limb is asked to run it:<br/>Todo::Dispatch, Brain::dispatch"| Dispatched
+//!   Made -->|"No such tool, so it fails:<br/>Todo::Unroutable"| Settled
+//!   Made -->|"Stopped before it was sent:<br/>Todo::Interrupt, Interrupted"| Settled
+//!   Dispatched -->|"A call on a machine's limb is stopped:<br/>Todo::Interrupt, Brain::interrupt"| Stopping
+//!   Dispatched -->|"A call on a machine's limb is stopped, its limb not connected:<br/>Todo::Interrupt, Unknown"| Settled
+//!   Dispatched -->|"It ran: a limb, Voice::settle,<br/>or the brain, spawn, read, settle_scope"| Settled
+//!   Dispatched -.->|"Its round stops waiting on it, and it runs on:<br/>Max's words or interrupt, an agent's message,<br/>or its time limit: CallEvent::Backgrounded"| Dispatched
 //!   Dispatched -.->|"Max's read of the brain an earlier brain was running:<br/>run again, Todo::Dispatch"| Dispatched
-//!   Stopping -->|"the limb settles it:<br/>Voice::settle, Interrupted or the outcome it reached"| Settled
-//!   Settled -.->|"a second Settled, only after Unknown"| Late["the real outcome"]
+//!   Stopping -->|"The limb settles it:<br/>Voice::settle, Interrupted or the outcome it reached"| Settled
+//!   Settled -.->|"A second Settled, only after Unknown"| Late["The real outcome"]
 //!   Settled["CallEvent::Settled<br/>Completed, Failed, Refused,<br/>Interrupted or Unknown"]
 //! ```
 //!
@@ -305,20 +309,21 @@
 //!
 //! ```mermaid
 //! ---
-//! title: "Legs: the four ways one begins, and what it depends on"
+//! title: "The map: the four ways a leg begins, and what it depends on"
 //! ---
 //! flowchart BT
-//!   source["the source's leg, or the spawner's<br/>at the spawn's response"]
-//!   start["Began::Start<br/>TaskEvent::Created"] -->|"a fork, resume, aside or member"| source
-//!   before["the leg holding the head"]
-//!   carry["Began::Carry<br/>Move::Compact, at its carry"] -->|"at Compacted::from"| before
-//!   join["Began::Join<br/>the first request rendering their results"] -->|"at the request's base"| before
-//!   join -->|"at each one's head"| members["each member's head leg"]
-//!   join -->|"Dep::Work"| work["a background call"]
-//!   carry -->|"what its carry takes in first, as a join does"| members
-//!   work -->|"at the response that started it"| before
-//!   new["Began::Version, new<br/>the first diverging entry after Move::Back"] -->|"at the split point"| held["the leg holding where Max moved back to"]
-//!   old["Began::Version, old<br/>the stretch it left, split off"] -->|"at the split point"| held
+//!   source["The source's leg, or the spawner's<br/>at the spawn's response"]
+//!   start["Began::Start<br/>TaskEvent::Created"] -->|"A fork, resume, aside or member"| source
+//!   before["The leg holding the head"]
+//!   carry["Began::Carry<br/>Move::Compact, at its carry"] -->|"At Compacted::from"| before
+//!   join["Began::Join<br/>the first request rendering their results"] -->|"At the request's base"| before
+//!   join -->|"At each one's head"| members["Each member's head leg"]
+//!   join -->|"Dep::Work"| work["A background call"]
+//!   carry -->|"What its carry takes in first, as a join does"| members
+//!   carry -->|"The same"| work
+//!   work -->|"At the response that started it"| before
+//!   new["Began::Version, new<br/>the first diverging entry after Move::Back"] -->|"At the split point"| held["The leg holding where Max moved back to"]
+//!   old["Began::Version, old<br/>the stretch it left, split off"] -->|"At the split point"| held
 //! ```
 //!
 //! # Left to the brain

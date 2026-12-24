@@ -36,19 +36,24 @@
 //! Nothing merged is undone, except by the target `previous`.
 //!
 //! The relaunch from the running build A onto a new build B
-//! ([`relaunch`]), each stage judged by A's code and by what any build
-//! shows, never by B's records:
+//! ([`relaunch`]) is drawn in this crate's docs, "A deploy". Each stage is
+//! judged by A's code and by what any build shows, never by B's records. The
+//! rehearsal, while A serves on ([`rehearse`]):
 //!
-//! ```mermaid
-//! flowchart TD
-//!   R["Rehearsal, beside A, which serves on:<br/>B --check on the live database, only reading (gate: lines),<br/>leaving a seed of its fold if there is none;<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
-//!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
-//!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
-//!   T -->|"B's process ends; or B has not opened<br/>15 min after the signal (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
-//!   T -->|"the link names B"| W["Opened: watched for 3 min"]
-//!   W -->|"B's process ends"| Back["Went back: the link is A again,<br/>and A starts, skipping and logging<br/>what it cannot read"]
-//!   W -->|"B outlives the window"| Opened["Opened"]
-//! ```
+//! - B's gate on the live database, only reading it, which leaves a seed of
+//!   B's fold if there is none (`--check`, [`check`]);
+//! - B's page, served read-only and opened in headless Chrome at its map and
+//!   each live chat: no exception, page error or control without a name, and
+//!   no more than 30k DOM nodes ([`look`]);
+//! - the sign-in, read alike by A and B;
+//! - two scratch brains of B, one through A's limb and one through B's own:
+//!   a spawn, whose `bash` writes a token, and a copy of it that A checks,
+//!   then A's limb moving onto B's in place while a `bash` runs on it
+//!   ([`round_trip`], [`moves`]);
+//! - A folding what they wrote ([`readback`]).
+//!
+//! A build from before handovers is stopped before B starts; any later one
+//! serves read-only until B has opened, then exits once its dictations end.
 //!
 //! A rehearsal pathway the new build predates, by its `--help`, is skipped
 //! and said so, so that going back to an older build is never refused for

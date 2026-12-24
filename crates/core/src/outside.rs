@@ -19,20 +19,6 @@
 //! read says why ([`Unseen`]), and a source no code reads is held as a
 //! known gap ([`Blind`]).
 //!
-//! ```mermaid
-//! flowchart LR
-//!   gh[GitHub] -->|ETag poll, GraphQL projection| set[reader set on the work limb]
-//!   cc[Claude Code transcript] -->|tail of new lines| set
-//!   set -->|Reading on change; Sweep every pass| rec[(the brain's record)]
-//!   set -->|Said per typed message; Tail| rec
-//!   max[Max or an agent] -->|Blind: what nothing reads| rec
-//!   rec --> known[Known: says, read at, as of, stale]
-//!   rec --> sayings[sayings: find, context, labels]
-//!   known --> face[page marks, queue, can't-see list]
-//!   items[items that rest on readings] --> mm[Mismatch]
-//!   known --> mm
-//! ```
-//!
 //! **Who states these.** A limb, through a tool set whose description reads
 //! the source ([`Sight::reads`]): one writer per source, so the newest
 //! reading of a thing is newest in that writer's own order. No agent

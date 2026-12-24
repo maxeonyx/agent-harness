@@ -10,6 +10,25 @@
 //! `relaunch` says each step on stderr, how it ended last, and exits 0 once the new build has opened and outlived its window, 1
 //! otherwise. After `--`, the new build's command line, as
 //! `relaunch::Asked::args` takes it; without, the running brain's.
+//!
+//! # A deploy
+//!
+//! What `harness-limb relaunch` does, for `dev/follow` on each push and for `dev/serve`. The build that runs is the judge throughout, and what each stage checks is in the docs of `relaunch.rs`.
+//!
+//! ```mermaid
+//! ---
+//! title: "A deploy: what can go wrong, and where it leaves Max's agents"
+//! ---
+//! flowchart TB
+//!   R["Rehearsal, while the running build works on:<br/>the new one reads the live records,<br/>draws his chats, and runs a command<br/>in two scratch brains"]
+//!   R -->|"Anything fails, or the<br/>running build couldn't<br/>read what it wrote"| Refused["Refused: no agent was stopped"]
+//!   R -->|"All of it passes"| D["The running build starts nothing new,<br/>and replies under way finish, for up to 5 min"]
+//!   D --> O["The new build opens the records<br/>The page stays up"]
+//!   O -->|"It ends, or takes<br/>over 15 min in all"| Failed["The old build starts again,<br/>on the records as it left them"]
+//!   O -->|"It opens"| W["Every agent carries on, on the new build,<br/>which is watched for 3 min"]
+//!   W -->|"It ends"| Back["The old build starts again,<br/>skipping any record it can't read"]
+//!   W -->|"It lives"| Done["Deployed"]
+//! ```
 #[macro_use]
 extern crate harness_runtime;
 

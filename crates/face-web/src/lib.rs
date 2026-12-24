@@ -83,19 +83,6 @@
 //! that moves the rest (`page/camera.js`). A tap on a small dot opens
 //! that chat at that leg, `#<task>@<entry>`.
 //!
-//! ```mermaid
-//! ---
-//! title: "The map, from the view to the screen"
-//! ---
-//! flowchart LR
-//!   view["/view rows<br/>task, trail"] --> derive["map.js derive<br/>nodes, edges, projects"]
-//!   derive --> layout["layout.js layOut<br/>rows, blocks, ports, lines"]
-//!   layout --> draw["draw.js<br/>labels, tapered lines"]
-//!   layout --> blobs["blobs.js<br/>blobs and dots, one canvas"]
-//!   camera["camera.js<br/>one camera per frame"] --> draw
-//!   camera --> blobs
-//! ```
-//!
 //! **Nothing runs while nothing shown changes.** The page reads the clock
 //! in one place (`page/clock.js`), which wakes once, at the earliest instant
 //! something shown flips: a label's next step, a fold falling due, the
@@ -174,24 +161,24 @@
 //!   participant api as Anthropic voice_stream
 //!   participant brain as The brain
 //!   page->>page: Max presses the microphone: the page makes 16-bit PCM<br/>compose.js dictate: getUserMedia, an AudioWorklet
-//!   page->>face: open the dictation socket<br/>/dictation?rate=Hz: Face::dictate
-//!   Note over page: what the microphone hears while the socket opens is held, and sent first once it is open
-//!   face->>api: open the speech stream with the login's token, and keep it alive<br/>Dictation::relay, session, connect: wss, KeepAlive
-//!   face-->>page: listening
-//!   loop until Max stops
-//!     page->>face: a tenth of a second of PCM
-//!     face->>api: the same chunk
-//!     api-->>face: the whole session's text so far<br/>TranscriptText
-//!     face-->>page: what changed, as edits: at, cut, put<br/>Transcript::session, a word-level diff
-//!     Note over page: the edits go in where dictation began, at the caret, keeping Max's own edits<br/>applyEdits
+//!   page->>face: Open the dictation socket<br/>/dictation?rate=Hz: Face::dictate
+//!   Note over page: What the microphone hears while the socket opens is held, and sent first once it is open
+//!   face->>api: Open the speech stream with the login's token, and keep it alive<br/>Dictation::relay, session, connect: wss, KeepAlive
+//!   face-->>page: Listening
+//!   loop Until Max stops
+//!     page->>face: A tenth of a second of PCM
+//!     face->>api: The same chunk
+//!     api-->>face: The whole session's text so far<br/>TranscriptText
+//!     face-->>page: What changed, as edits: at, cut, put<br/>Transcript::session, a word-level diff
+//!     Note over page: The edits go in where dictation began, at the caret, keeping Max's own edits<br/>applyEdits
 //!   end
-//!   Note over face,api: a session the endpoint drops is replaced, up to 3 times, and the new one is sent the same sound again<br/>Press::restart
+//!   Note over face,api: A session the endpoint drops is replaced,<br/>up to 3 times, and the new one is sent<br/>the same sound again, trying to reach<br/>the endpoint for half a minute<br/>Press::restart
 //!   page->>page: Max stops: the worklet gives the sound it still holds, and the microphone is released<br/>stopDictation, endSound
-//!   page->>face: that sound, then the stop
-//!   face->>api: no more audio<br/>CloseStream
-//!   api-->>face: the final text<br/>TranscriptText, then TranscriptStreamEnd
-//!   face-->>page: final, and whether the text is whole; the page says so if it isn't, and closes the socket<br/>Press::last, finishDictation
-//!   page->>brain: the text is saved as a draft, 600 ms after the last change<br/>Draft Text record: compose.js edit, save. A chat not yet started keeps it in the tab instead
+//!   page->>face: That sound, then the stop
+//!   face->>api: No more audio<br/>CloseStream
+//!   api-->>face: The final text<br/>TranscriptText, then TranscriptStreamEnd
+//!   face-->>page: Final, and whether the text is whole: the page says so if it isn't, and closes the socket<br/>Press::last, finishDictation
+//!   page->>brain: The text is saved as a draft, 600 ms after the last change<br/>Draft Text record: compose.js edit, save. A chat not yet started keeps it in the tab instead
 //! ```
 
 mod bound;
