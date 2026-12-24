@@ -33,8 +33,9 @@
 //! each limb end, with its calls, and nothing it started is left running. A
 //! second signal cuts everything now. Tasks are
 //! not stopped: the next launch carries them on ([`harness_core::cancel`]).
-//! `SIGUSR2` drains the same way, then hands the face over to the next
-//! build without a gap ([`handover`]). One that hangs is ended by systemd,
+//! `SIGUSR2` drains too, with Max's chats going on until the other agents'
+//! requests are over, then hands the face over to the next build without a
+//! gap ([`handover`]). One that hangs is ended by systemd,
 //! and started again ([`laps::HUNG`]).
 //!
 //! The face is served from the same process. After each change the brain

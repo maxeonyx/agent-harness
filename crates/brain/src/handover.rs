@@ -1,7 +1,8 @@
 //! Handing the face over to the next build, so it never drops.
 //!
 //! [`HANDOVER`](crate::brain::HANDOVER) shuts the running brain A down as
-//! `SIGTERM` does. Once it has drained it stops writing but serves on,
+//! `SIGTERM` does, but Max's chats go on while the other agents' requests
+//! finish. Once it has drained it stops writing but serves on,
 //! read-only, and starts the candidate B that relaunch named in
 //! [`Start::HANDOVER`] in the unit's cgroup, passing it A's listener and a
 //! pipe. B is no child of A but of systemd, which would kill a main process

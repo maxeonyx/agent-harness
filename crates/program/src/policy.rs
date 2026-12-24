@@ -181,6 +181,12 @@ pub const MEMBER_STOP: Duration = Duration::from_secs(60);
 /// them now.
 pub const DRAIN: Duration = Duration::from_secs(300);
 
+/// How much of [`DRAIN`] a brain handing over may spend with Max's chats
+/// still sending, while the other agents' requests finish. Of 166 relaunches
+/// to 25 Dec 2026, 3 waited longer; what is left is time for
+/// a response of his chats' to finish.
+pub const LEAVING: Duration = Duration::from_secs(150);
+
 /// How long the requests in flight have instead when the machine is going
 /// down: systemd gives everything the user runs a minute (Fedora's
 /// `TimeoutStopSec=` for `user@.service`), then kills it, and the brain has

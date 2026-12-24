@@ -207,6 +207,9 @@ pub struct Brain {
     started: Instant,
     /// Whether its shutdown hands over to the next build ([`HANDOVER`]).
     handing_over: bool,
+    /// When it was asked to hand over, until it shuts down for that
+    /// ([`Brain::leave`]).
+    leaving: Option<Instant>,
     /// What ends its limbs, once it is stopped for good
     /// ([`crate::process::stop`]).
     ending: Vec<Child>,
@@ -348,6 +351,7 @@ impl Brain {
             requests: HashMap::new(),
             started: Instant::now(),
             handing_over: false,
+            leaving: None,
             ending: Vec::new(),
             held: Held::default(),
         };
@@ -413,6 +417,7 @@ impl Brain {
     /// Run until a signal has shut the brain down.
     pub fn run(&mut self) {
         loop {
+            self.leave();
             if self.down() {
                 self.fetches.clear();
                 return;
@@ -603,13 +608,24 @@ impl Brain {
 
     /// A signal to stop the brain's process: the first commits a shutdown
     /// that lets the requests in flight finish until its deadline, the next
-    /// brings the deadline to now. Tasks are not stopped: the next launch
+    /// brings the deadline to now. Asked to hand over, it first
+    /// [leaves](Brain::leave), unless it is asked twice. Tasks are not stopped: the next launch
     /// carries them on. A stop wins over a handover, whichever came first:
     /// a next build would never hear of it. When the machine is going down
     /// too, little time is left ([`policy::MACHINE_DRAIN`]).
     fn signal(&mut self, signal: libc::c_int) {
         let again = self.state().shutdown().is_some();
         self.handing_over = signal == HANDOVER && (self.handing_over || !again);
+        if self.handing_over && !again && self.leaving.is_none() {
+            self.leaving = Some(Instant::now());
+            errln!(
+                "harness-brain: {}: shutting down once the requests in flight finish, in {}s at most; until then only Max's chats go on",
+                signals::name(signal),
+                policy::DRAIN.as_secs()
+            );
+            return;
+        }
+        self.leaving = None;
         let stopped = (signal == libc::SIGTERM).then(stopped_for_good).flatten();
         let within = match stopped {
             _ if again => Duration::ZERO,
@@ -640,6 +656,27 @@ impl Brain {
                 }
             }
         }
+    }
+
+    /// Shut down to hand over, once no request but those of Max's chats is in
+    /// flight, or it has gone on for [`policy::LEAVING`]. Until then his chats
+    /// send theirs as ever, so he waits for no other agent's response, and
+    /// no other agent sends one ([`Brain::send`]), so it comes to an end.
+    fn leave(&mut self) {
+        let Some(asked) = self.leaving.map(|at| at.elapsed()) else {
+            return;
+        };
+        let others = (self.requests.keys())
+            .filter_map(|id| self.state().model_call(*id))
+            .filter_map(|m| self.state().task(m.call.task))
+            .any(|task| task.mode != Mode::UserFacing);
+        if others && asked < policy::LEAVING {
+            return;
+        }
+        self.leaving = None;
+        let _ = self.fact(Fact::Shutdown {
+            within: policy::ms(policy::DRAIN.saturating_sub(asked)),
+        });
     }
 
     /// Whether its shutdown hands over to the next build.
@@ -1126,6 +1163,9 @@ impl Brain {
 
     fn send(&mut self, id: TaskId, now: Timestamp) -> Acted {
         let task = self.state().task(id).expect("a task to send for").clone();
+        if self.leaving.is_some() && task.mode != Mode::UserFacing {
+            return Ok(());
+        }
         if self.compact(&task)? {
             return Ok(());
         }
