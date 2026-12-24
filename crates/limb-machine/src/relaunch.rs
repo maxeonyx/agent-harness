@@ -43,7 +43,7 @@
 //! flowchart TD
 //!   R["Rehearsal, beside A, which serves on:<br/>B --check on the live database, only reading (gate: lines),<br/>leaving a seed of its fold if there is none;<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
-//!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
+//!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
 //!   T -->|"B's process ends; or B has not opened<br/>15 min after the signal (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
 //!   T -->|"the link names B"| W["Opened: watched for 3 min"]
 //!   W -->|"B's process ends"| Back["Went back: the link is A again,<br/>and A starts, skipping and logging<br/>what it cannot read"]
@@ -1145,7 +1145,7 @@ fn linked(link: &Path, build: &Path, before: Option<u64>) -> bool {
 
 /// Have the brain `old` hand `unit` over to the `candidate` command line:
 /// name it in [`Start::HANDOVER`] and signal that brain, which drains and
-/// starts it as its child.
+/// starts it.
 fn hand_over(unit: &str, old: &Running, candidate: &[String]) -> Result<(), String> {
     let asked = json!({ "argv": candidate });
     write(&old.data().join(Start::HANDOVER), &asked.to_string())?;

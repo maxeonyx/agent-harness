@@ -118,6 +118,7 @@ use harness_core::fact::Batch;
 use harness_core::id::{Digest, ReplicaId, Time, ValueId};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
+use harness_runtime::watchdog;
 use harness_substrate::{Seed, Seeds, Storage, What};
 use rusqlite::ffi::SQLITE_IOERR_SHMSIZE;
 use rusqlite::{
@@ -579,6 +580,7 @@ impl Storage<Harness> for Store {
                         ));
                         waits = true;
                     }
+                    watchdog::alive();
                     thread::sleep(AGAIN);
                 }
                 done => {

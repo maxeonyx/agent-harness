@@ -269,7 +269,7 @@ impl Start {
     /// The file beside the database that names the candidate a running
     /// brain hands over to, as JSON: `{"argv": [...]}`. A
     /// relaunch writes it, then signals the brain, which drains, starts
-    /// the candidate as its child on its own listener, and serves on until
+    /// the candidate on its own listener, and serves on until
     /// the candidate has opened, so the face never drops.
     pub const HANDOVER: &str = "handover";
 }

@@ -34,7 +34,8 @@
 //! second signal cuts everything now. Tasks are
 //! not stopped: the next launch carries them on ([`harness_core::cancel`]).
 //! `SIGUSR2` drains the same way, then hands the face over to the next
-//! build without a gap ([`handover`]).
+//! build without a gap ([`handover`]). One that hangs is ended by systemd,
+//! and started again ([`laps::HUNG`]).
 //!
 //! The face is served from the same process. After each change the brain
 //! hands it the state, a persistent value it holds while the brain moves
@@ -229,6 +230,7 @@ use harness_core::role::UnknownEffort;
 use harness_face_web::{Dictation, Face, Feed, Folded, Source, Storing, Wiring};
 use harness_program::history::Index;
 use harness_provider::{Client, Login, Offered, SCRIPTED};
+use harness_runtime::watchdog;
 use harness_store::Store;
 use harness_substrate::{Diverged, Open};
 
@@ -811,6 +813,12 @@ fn run() -> Result<(), Failed> {
         inbox,
         feed,
     );
+    // A brain no unit runs has nothing to start it again.
+    if std::env::var_os("NOTIFY_SOCKET").is_some()
+        && let Err(why) = watchdog::watch(laps::HUNG)
+    {
+        errln!("harness-brain: nothing ends this brain if it hangs: {why}");
+    }
     let ran = panic::catch_unwind(AssertUnwindSafe(|| brain.run()));
     if ran.is_ok() {
         brain.finish_seeding();

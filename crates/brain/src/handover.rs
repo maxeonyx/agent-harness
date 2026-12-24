@@ -3,8 +3,9 @@
 //! [`HANDOVER`](crate::brain::HANDOVER) shuts the running brain A down as
 //! `SIGTERM` does. Once it has drained it stops writing but serves on,
 //! read-only, and starts the candidate B that relaunch named in
-//! [`Start::HANDOVER`] as its own child, so B is in the unit's cgroup,
-//! passing it A's listener and a pipe. B gates on the database A left,
+//! [`Start::HANDOVER`] in the unit's cgroup, passing it A's listener and a
+//! pipe. B is no child of A but of systemd, which would kill a main process
+//! that isn't its own at once when it stops the unit. B gates on the database A left,
 //! accepting on the same listener, then writes, tells systemd it is the
 //! unit's main process (`MAINPID=`, which `NotifyAccess=all` allows), and
 //! says so down the pipe. A then ends its links, so each tab reconnects to
@@ -16,7 +17,6 @@ use std::fs::File;
 use std::io::{PipeReader, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use harness_core::build::Start;
 use harness_face_web::{Face, Source};
+use harness_runtime::watchdog;
 use serde::Deserialize;
 
 /// Tells B the descriptors A passed it: its listener, then the pipe's end.
@@ -71,20 +72,7 @@ pub fn take() -> Result<Option<Taking>, String> {
 impl Taking {
     /// B has opened: make it the unit's main process, and tell A.
     pub fn took_over(mut self) -> Result<(), String> {
-        let socket = std::env::var("NOTIFY_SOCKET")
-            .map_err(|_| "the unit gives no NOTIFY_SOCKET, so it cannot be told".to_string())?;
-        let at = match socket.strip_prefix('@') {
-            Some(name) => {
-                use std::os::linux::net::SocketAddrExt;
-                SocketAddr::from_abstract_name(name)
-            }
-            None => SocketAddr::from_pathname(&socket),
-        }
-        .map_err(|e| format!("NOTIFY_SOCKET={socket}: {e}"))?;
-        let said = format!("MAINPID={}", std::process::id());
-        UnixDatagram::unbound()
-            .and_then(|d| d.send_to_addr(said.as_bytes(), &at))
-            .map_err(|e| format!("NOTIFY_SOCKET={socket}: {e}"))?;
+        watchdog::tell(&format!("MAINPID={}", std::process::id())).map_err(|e| e.to_string())?;
         self.done
             .write_all(b"1")
             .map_err(|e| format!("telling the brain before: {e}"))
@@ -95,11 +83,13 @@ impl Taking {
 /// `db` on `listener`, serve until it has opened, then close `face` and
 /// wait for its dictations. Whether B took over.
 pub fn hand_over<S: Source>(db: &Path, listener: &TcpListener, face: &Face<S>) -> bool {
-    match start(db, listener) {
-        Ok((pid, mut opened)) => {
+    // B has the watchdog from when its loop runs, unless its build has none.
+    let unwatched = watchdog::unwatch().map_err(|e| e.to_string());
+    match unwatched.and_then(|()| start(db, listener)) {
+        Ok(mut opened) => {
             let mut said = [0u8; 1];
             if opened.read(&mut said).is_ok_and(|n| n == 1) {
-                outln!("harness-brain: handed over to process {pid}; dictations finish here");
+                outln!("harness-brain: handed over; dictations finish here");
                 face.close();
                 let until = Instant::now() + DICTATING;
                 while face.dictating() > 0 && Instant::now() < until {
@@ -107,16 +97,16 @@ pub fn hand_over<S: Source>(db: &Path, listener: &TcpListener, face: &Face<S>) -
                 }
                 return true;
             }
-            errln!("harness-brain: process {pid} ended before it took over");
+            errln!("harness-brain: the next build ended before it took over");
         }
         Err(why) => errln!("harness-brain: cannot hand over: {why}"),
     }
     false
 }
 
-/// Start the candidate, as A's child, with the listener and a pipe's
-/// writing end: its process, and the pipe's reading end.
-fn start(db: &Path, listener: &TcpListener) -> Result<(u32, PipeReader), String> {
+/// Start the candidate with the listener and a pipe's writing end: the
+/// pipe's reading end.
+fn start(db: &Path, listener: &TcpListener) -> Result<PipeReader, String> {
     let at = db.with_file_name(Start::HANDOVER);
     let asked = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()));
     let _ = std::fs::remove_file(&at);
@@ -129,16 +119,24 @@ fn start(db: &Path, listener: &TcpListener) -> Result<(u32, PipeReader), String>
     command
         .args(args)
         .env(ENV, format!("{} {}", passed[0], passed[1]));
-    // SAFETY: between fork and exec only fcntl runs, which is
-    // async-signal-safe.
+    // SAFETY: between fork and exec only fcntl, fork and _exit run, which
+    // are async-signal-safe.
     unsafe {
         command.pre_exec(move || {
             passed
                 .into_iter()
-                .try_for_each(|fd| harness_runtime::keep(fd, true))
+                .try_for_each(|fd| harness_runtime::keep(fd, true))?;
+            // The process between them ends at once, and systemd, which the
+            // candidate is left to, adopts it.
+            match libc::fork() {
+                0 => Ok(()),
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => libc::_exit(0),
+            }
         });
     }
-    let child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
+    let started = command.spawn().and_then(|mut between| between.wait());
+    started.map_err(|e| format!("{program}: {e}"))?;
     drop(done);
-    Ok((child.id(), opened))
+    Ok(opened)
 }

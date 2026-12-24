@@ -31,6 +31,7 @@
 //! - [`errln!`] and [`outln!`] print what may be lost, and never panic.
 //! - [`signals`] turns the process's own signals into messages in its
 //!   owner's inbox.
+//! - [`watchdog`] has systemd end a process that hangs, and start it again.
 //!
 //! **Vision.** Structured concurrency all the way down: nothing a task
 //! starts outlives it, a stop takes effect while the work is blocked, a
@@ -69,6 +70,7 @@ mod group;
 mod reaper;
 pub mod signals;
 mod socket;
+pub mod watchdog;
 
 pub use cancel::{Cancel, Cancelled, Waiter, Wake};
 pub use exec::{keep, take};

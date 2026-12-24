@@ -604,11 +604,18 @@ impl Brain {
     /// A signal to stop the brain's process: the first commits a shutdown
     /// that lets the requests in flight finish until its deadline, the next
     /// brings the deadline to now. Tasks are not stopped: the next launch
-    /// carries them on.
+    /// carries them on. A stop wins over a handover, whichever came first:
+    /// a next build would never hear of it. When the machine is going down
+    /// too, little time is left ([`policy::MACHINE_DRAIN`]).
     fn signal(&mut self, signal: libc::c_int) {
-        self.handing_over |= signal == HANDOVER;
         let again = self.state().shutdown().is_some();
-        let within = if again { Duration::ZERO } else { policy::DRAIN };
+        self.handing_over = signal == HANDOVER && (self.handing_over || !again);
+        let stopped = (signal == libc::SIGTERM).then(stopped_for_good).flatten();
+        let within = match stopped {
+            _ if again => Duration::ZERO,
+            Some(Stopped::Machine) => policy::MACHINE_DRAIN,
+            Some(Stopped::Unit) | None => policy::DRAIN,
+        };
         let name = signals::name(signal);
         if again {
             errln!("harness-brain: {name} again: stopping now");
@@ -621,7 +628,7 @@ impl Brain {
         let _ = self.fact(Fact::Shutdown {
             within: policy::ms(within),
         });
-        if !again && signal == libc::SIGTERM && stopped_for_good() {
+        if stopped.is_some() && self.ending.is_empty() {
             errln!("harness-brain: stopped for good, so its limbs stop too, with their calls");
             let limbs: Vec<LimbId> = (self.state().limbs().map(|l| l.id))
                 .filter(|l| on_a_machine(self.state(), *l).is_some())
@@ -2997,23 +3004,36 @@ fn unit() -> Option<String> {
         .map(String::from)
 }
 
-/// Whether systemd is stopping this brain's unit rather than starting it
-/// again: the job on the unit, which both signal alike, is a `stop`. A
-/// brain no unit runs, or whose manager does not say, is taken to be
-/// started again, which loses nothing.
-fn stopped_for_good() -> bool {
-    let Some(unit) = unit() else {
-        return false;
+/// What systemd is stopping, when it isn't to start this brain again.
+#[derive(Clone, Copy)]
+enum Stopped {
+    /// The brain's unit alone.
+    Unit,
+    /// All the user runs: the machine is going down, or restarting.
+    Machine,
+}
+
+/// What systemd is stopping for good, if it is: the job on the unit is a
+/// `stop`, where one that starts it again signals it alike. None for a
+/// brain no unit runs, or whose manager does not say, which loses nothing:
+/// it is taken to be started again.
+fn stopped_for_good() -> Option<Stopped> {
+    let unit = unit()?;
+    let said = |args: &[&str]| {
+        let out = Command::new("systemctl").arg("--user").args(args).output();
+        out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
     };
-    let jobs = Command::new("systemctl")
-        .args(["--user", "list-jobs", "--no-legend", "--plain", &unit])
-        .output();
     // Its lines are `ID UNIT TYPE STATE`.
-    jobs.is_ok_and(|out| {
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(|l| l.split_whitespace().nth(2) == Some("stop"))
-    })
+    let stopped = said(&["list-jobs", "--no-legend", "--plain", &unit])
+        .lines()
+        .any(|l| l.split_whitespace().nth(2) == Some("stop"));
+    let machine = || said(&["is-system-running"]).trim() == "stopping";
+    match stopped {
+        false => None,
+        true if machine() => Some(Stopped::Machine),
+        true => Some(Stopped::Unit),
+    }
 }
 
 /// This machine's name, as the limb on it is called.

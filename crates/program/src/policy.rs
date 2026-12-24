@@ -181,6 +181,13 @@ pub const MEMBER_STOP: Duration = Duration::from_secs(60);
 /// them now.
 pub const DRAIN: Duration = Duration::from_secs(300);
 
+/// How long the requests in flight have instead when the machine is going
+/// down: systemd gives everything the user runs a minute (Fedora's
+/// `TimeoutStopSec=` for `user@.service`), then kills it, and the brain has
+/// its limbs to end and its last seed to write (11 s at most on work's, 24
+/// Dec 2026).
+pub const MACHINE_DRAIN: Duration = Duration::from_secs(10);
+
 /// How long past a deadline the brain waits for a process it owns to
 /// confirm its exit before killing it.
 pub const HARD_WAIT: Duration = Duration::from_secs(2);

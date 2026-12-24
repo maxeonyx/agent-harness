@@ -3,10 +3,14 @@
 //! computed for long is a fault in the harness, and `dev/signals` tells of it
 //! once per kind of step. One that only waited, for the disk or for a turn on
 //! the CPU, may be the machine's doing, so it is only written down.
+//!
+//! One that never ends leaves every agent waiting, so systemd's watchdog
+//! ends a brain that has ended no step for [`HUNG`], and starts it again.
 
 use std::time::{Duration, Instant};
 
 use harness_core::state::{State, Todo};
+use harness_runtime::watchdog;
 
 use crate::brain::Event;
 
@@ -14,6 +18,12 @@ use crate::brain::Event;
 const COMPUTED: Duration = Duration::from_millis(200);
 /// How much waiting in one step is said.
 const WAITED: Duration = Duration::from_secs(1);
+
+/// How long the loop may go without ending a step. The longest step on work's
+/// brain was 5 s, over a day of a machine short of memory and disk (24 Dec
+/// 2026). A record a full disk refuses is not one: it says it is alive as it
+/// tries again.
+pub const HUNG: Duration = Duration::from_secs(10 * 60);
 
 /// The step under way: when it began, and what this thread had computed.
 pub struct Laps(Instant, Duration);
@@ -26,6 +36,7 @@ impl Laps {
     /// End the step under way, which was `doing`, and begin the next.
     pub fn lap(&mut self, doing: impl FnOnce() -> String) {
         let Laps(at, before) = std::mem::replace(self, Laps::begin());
+        watchdog::alive();
         let took = self.0.duration_since(at);
         let computed = self.1.saturating_sub(before);
         let waited = took.saturating_sub(computed);
