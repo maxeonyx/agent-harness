@@ -201,15 +201,12 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
         None => bare(name),
     };
     let list = format!("\n- {}", lines.join("\n- "));
-    definition["input_schema"]["properties"]["path"]["description"] = Value::from(
-        match (file, &lines[..]) {
-            (Some(_), _) => format!(
-                "A file (`./NAME` for one named as below), or:{list}"
-            ),
+    definition["input_schema"]["properties"]["path"]["description"] =
+        Value::from(match (file, &lines[..]) {
+            (Some(_), _) => format!("A file (`./NAME` for one named as below), or:{list}"),
             (None, [line]) => line.clone(),
             (None, _) => format!("One of:{list}"),
-        },
-    );
+        });
     Tool {
         name: name.into(),
         definition: definition.to_string(),
