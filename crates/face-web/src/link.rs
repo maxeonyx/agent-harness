@@ -200,6 +200,20 @@ impl<S: Source> Face<S> {
             {
                 return Ok(());
             }
+            self.ship(tab, link)?;
+            if link.shipped.elapsed() >= KEEPALIVE {
+                link.shipped = Instant::now();
+                if link.focus.as_ref().is_some_and(|f| !f.visible) {
+                    if link.pings >= 2 {
+                        return Ok(());
+                    }
+                    link.pings += 1;
+                    tab.send(Message::Ping(Default::default()))
+                        .map_err(io::Error::other)?;
+                } else {
+                    tab.send(Message::text("")).map_err(io::Error::other)?;
+                }
+            }
             let first = link.publisher.is_none() || link.states && link.focus.is_none();
             let until = if first {
                 linked + FIRST_WAIT
@@ -224,20 +238,6 @@ impl<S: Source> Face<S> {
                 Err(RecvTimeoutError::Timeout) => {}
                 // The bells and the reader hold senders while the link lives.
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            }
-            self.ship(tab, link)?;
-            if link.shipped.elapsed() >= KEEPALIVE {
-                link.shipped = Instant::now();
-                if link.focus.as_ref().is_some_and(|f| !f.visible) {
-                    if link.pings >= 2 {
-                        return Ok(());
-                    }
-                    link.pings += 1;
-                    tab.send(Message::Ping(Default::default()))
-                        .map_err(io::Error::other)?;
-                } else {
-                    tab.send(Message::text("")).map_err(io::Error::other)?;
-                }
             }
         }
     }
