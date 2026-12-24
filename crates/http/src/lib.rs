@@ -16,7 +16,7 @@ use harness_runtime::{Cancel, Socket};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
-/// How long a connect may take.
+/// How long a connect may take, and then each wait in the TLS handshake.
 const CONNECT: Duration = Duration::from_secs(30);
 /// How long a response may go with nothing arriving. A long thinking block
 /// still sends pings well inside this.
@@ -127,9 +127,13 @@ pub fn exchange(
         Some((name, port)) => (name, port.parse().map_err(io::Error::other)?),
         None => (host, 443),
     };
-    let socket = Socket::connect(name, port, cancel, CONNECT, IDLE)?;
+    let mut socket = Socket::connect(name, port, cancel, CONNECT, CONNECT)?;
     let name = ServerName::try_from(name.to_owned()).map_err(io::Error::other)?;
-    let connection = ClientConnection::new(Arc::clone(tls), name).map_err(io::Error::other)?;
+    let mut connection = ClientConnection::new(Arc::clone(tls), name).map_err(io::Error::other)?;
+    // A connection can be taken and never answered, as by a hotel's network.
+    // A server that thinks before it answers has shaken hands first.
+    connection.complete_io(&mut socket)?;
+    socket.idle(IDLE);
     let stream = Box::new(StreamOwned::new(connection, socket));
     over(stream, method, host, path, headers, body)
 }

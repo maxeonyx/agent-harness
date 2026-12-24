@@ -104,6 +104,11 @@ impl Socket {
         Err(last)
     }
 
+    /// Let each read and write from here on wait `limit` with nothing moving.
+    pub fn idle(&mut self, limit: Duration) {
+        self.idle = limit;
+    }
+
     /// Run a non-blocking operation until it is done, waiting between tries
     /// for the socket to be ready, the stop, or the idle limit.
     fn blocking<T>(
