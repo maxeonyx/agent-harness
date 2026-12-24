@@ -484,11 +484,19 @@ pub fn describe(ran: &Ran, shutdown: bool) -> String {
         Some(left) => format!(" [still running after SIGKILL: {left}]"),
         None => String::new(),
     };
+    // One left by a command that ended by itself was meant to run on.
+    let containers = match (&ran.ended, tree.containers.join(" ")) {
+        (Ended::Exited(_), _) => String::new(),
+        (_, names) if names.is_empty() => names,
+        (_, names) => {
+            format!(" [podman still runs what it started: `podman stop {names}` ends that]")
+        }
+    };
     let unscoped = match &ran.unscoped {
         Some(why) => format!(" [it ran without a systemd scope of its own: {why}]"),
         None => String::new(),
     };
-    format!("{ended}{left}{survivors}{unscoped}")
+    format!("{ended}{left}{survivors}{containers}{unscoped}")
 }
 
 /// Processes as PID and command line, each cut to a line: the first few, and

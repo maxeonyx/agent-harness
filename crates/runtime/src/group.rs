@@ -50,6 +50,9 @@ pub struct Ended {
     pub killed: bool,
     /// What outlived `SIGKILL` (uninterruptible sleep): still running.
     pub survivors: Vec<Member>,
+    /// The containers its commands started that run on, by name: podman
+    /// passes the ask on, and a container's program may ignore it.
+    pub containers: Vec<String>,
 }
 
 /// A process of a tree, and the command line it runs.
@@ -156,7 +159,7 @@ impl Group {
         serve: impl FnMut() -> Option<RawFd>,
     ) -> io::Result<Ended> {
         let (leader, mark) = (self.leader, self.mark.clone());
-        let ended = end(
+        let mut ended = end(
             waiter,
             deadline,
             ask,
@@ -170,6 +173,7 @@ impl Group {
             serve,
         )?;
         self.exited();
+        ended.containers = containers(&self.mark);
         Ok(ended)
     }
 }
@@ -278,16 +282,19 @@ pub fn process(pid: libc::pid_t) -> Option<Process> {
 /// The live (not zombie) processes `keep` keeps, other than this one and
 /// podman's own ([`podmans`]).
 pub(crate) fn live(keep: impl Fn(&Process) -> bool) -> Vec<Process> {
-    let me = std::process::id() as libc::pid_t;
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|pid| *pid != me)
-        .filter_map(stat)
-        .filter(|(p, zombie)| !zombie && keep(p) && !podmans(p.pid))
-        .map(|(p, _)| p)
+    (processes())
+        .filter(|p| keep(p) && !podmans(p.pid))
         .collect()
+}
+
+/// The live (not zombie) processes other than this one.
+fn processes() -> impl Iterator<Item = Process> {
+    let me = std::process::id() as libc::pid_t;
+    (std::fs::read_dir("/proc").into_iter().flatten())
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .filter(move |pid| *pid != me)
+        .filter_map(stat)
+        .filter_map(|(p, zombie)| (!zombie).then_some(p))
 }
 
 /// A process as `/proc/<pid>/stat` describes it, and whether it is a zombie.
@@ -332,15 +339,6 @@ fn carries(pid: libc::pid_t, var: &str) -> bool {
 /// What a `podman exec` waits for in a container is its command's: stopped,
 /// podman leaves it running, and asking its `conmon` ends it.
 fn podmans(pid: libc::pid_t) -> bool {
-    // Its arguments, its program without its directory first.
-    let runs = |pid| -> Vec<String> {
-        let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let mut args: Vec<String> = (command.split(|b| *b == 0))
-            .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect();
-        args[0] = args[0].rsplit('/').next().unwrap_or_default().to_string();
-        args
-    };
     let is = runs(pid);
     match is[0].as_str() {
         "conmon" => !is.iter().any(|arg| arg == "--exec-attach"),
@@ -350,6 +348,38 @@ fn podmans(pid: libc::pid_t) -> bool {
         "podman" => stat(pid).is_some_and(|(p, _)| runs(p.parent)[0] == "conmon"),
         _ => false,
     }
+}
+
+/// The names of the running containers that commands carrying `mark`
+/// started. A `conmon` stays a moment after its container, to clean up, so
+/// it is the container's own process that says.
+fn containers(mark: &str) -> Vec<String> {
+    (processes())
+        .filter_map(|p| {
+            let conmon = runs(p.pid);
+            let after = |flag: &str| {
+                let at = conmon.iter().position(|arg| arg == flag)?;
+                conmon.get(at + 1)
+            };
+            if conmon[0] != "conmon" || !podmans(p.pid) || !carries(p.pid, mark) {
+                return None;
+            }
+            let pid = std::fs::read_to_string(after("-p")?).ok()?;
+            let (main, zombie) = stat(pid.trim().parse().ok()?)?;
+            (!zombie && main.parent == p.pid).then(|| after("-n").cloned())?
+        })
+        .collect()
+}
+
+/// The arguments `pid` runs with, its program first and without its
+/// directory.
+fn runs(pid: libc::pid_t) -> Vec<String> {
+    let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let mut args: Vec<String> = (command.split(|b| *b == 0))
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    args[0] = args[0].rsplit('/').next().unwrap_or_default().to_string();
+    args
 }
 
 /// Now, in clock ticks since boot: the clock of a process's start time in

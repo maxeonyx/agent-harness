@@ -62,7 +62,7 @@ $(printf '%s\n' "${lines[@]:0:20}")"
 ((${#lines[@]} <= 20)) || text+="
 and $((${#lines[@]} - 20)) more: dev/signals $name"
 
-[[ -d $clone ]] || git clone -q --recursive --filter=blob:none git@github.com:maxeonyx/agent-harness.git "$clone" 9>&-
+[[ -d $clone ]] || git clone -q --recursive git@github.com:maxeonyx/agent-harness.git "$clone" 9>&-
 
 if [[ -n $outside ]]; then
     # A login shell, for the PATH that has cargo, node and claude.
