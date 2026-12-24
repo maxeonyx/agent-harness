@@ -5,16 +5,21 @@
 //! running twenty gets no more of the CPU than one running one, and the
 //! kernel weighs niceness only within a cgroup. So a wrapper (`nice.sh`),
 //! first on the `PATH` of every command, moves to a cgroup for its call in
-//! `harness.slice/harness-nice`, which has a tenth of one agent's weight,
-//! and becomes the real `nice`. It makes those cgroups itself: a systemd
-//! scope takes hundreds of milliseconds on a busy machine, and commands use
+//! `harness-nice.slice`, which has a tenth of one agent's weight, and
+//! becomes the real `nice`. It makes that cgroup itself: a systemd scope
+//! takes hundreds of milliseconds on a busy machine, and commands use
 //! `nice` in loops. Whatever can't be done, the real `nice` runs all the
 //! same.
+//!
+//! The slice is systemd's, and always there: systemd weighs the slices in
+//! `harness.slice` against each other only while a unit there has a weight
+//! of its own, and an agent's has none.
 
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 use std::{env, fs, thread};
@@ -23,17 +28,39 @@ use harness_limb::scope;
 
 const WRAPPER: &str = include_str!("nice.sh");
 
+/// What the slice is given, in a file of the name of the one that has
+/// agents' slices end when unused ([`scope::end_unused`]), so instead of it.
+const SLICE: &str = "[Unit]\nStopWhenUnneeded=no\n[Slice]\nCPUWeight=10\n";
+
 /// The `PATH` with the wrapper on it.
 static PATH: OnceLock<OsString> = OnceLock::new();
 
-/// Put the wrapper in `dir`, for the commands started from here on.
+/// Start the slice, and put the wrapper in `dir`, for the commands started
+/// from here on.
 pub fn open(dir: &Path) {
-    if PATH.get().is_some() {
+    if PATH.get().is_some() || !scope::user_manager() {
         return;
     }
-    match write(dir) {
+    match start().and_then(|()| write(dir)) {
         Ok(path) => drop(PATH.set(path)),
         Err(e) => errln!("agents' `nice` gives way only to their own work: {e}"),
+    }
+}
+
+fn start() -> io::Result<()> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    let given = Path::new(&runtime).join("systemd/user/harness-nice.slice.d");
+    fs::create_dir_all(&given)?;
+    fs::write(given.join("unused.conf"), SLICE)?;
+    let said = Command::new("systemctl")
+        .args(["--user", "start", "harness-nice.slice"])
+        .stdin(Stdio::null())
+        .output()?;
+    match said.status.success() {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            String::from_utf8_lossy(&said.stderr).trim().to_string(),
+        )),
     }
 }
 
@@ -68,7 +95,7 @@ pub fn path() -> Option<&'static OsString> {
 /// [`scope::kill`] does what it left in the scope.
 pub fn kill(unit: &str) {
     let Some(units) = scope::units() else { return };
-    let cgroup = units.join("harness.slice/harness-nice").join(unit);
+    let cgroup = units.join("harness.slice/harness-nice.slice").join(unit);
     // It can be removed once nothing runs in it, which the killed take a
     // moment to reach.
     for _ in 0..50 {
