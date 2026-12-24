@@ -40,17 +40,22 @@ let lockedUntil = 0;
 // staged, in order, and the words in the box; and `on`, what he said the
 // words in the box on, if anything (looking.js). This tab keeps what it
 // changed until the brain has included it; then the draft's row holds it.
-const local = new Map();  // draft id -> { staged, text, v }
+// `known` is what the draft's row has said that this tab wrote or changed:
+// anything else there is another device's, not to be written over. It is
+// null after a reload, which forgets.
+const local = new Map();  // draft id -> { staged, text, v, known }
 const bound = new Map();  // session -> the draft this tab writes to
 const saving = new Map(); // session -> its pending save: { timer, by }, saved by then at the latest
 const leaving = new Set(); // drafts being sent or thrown away: no longer the box's
+const beside = new Set(); // drafts that lay open as another was sent: the box takes one only when Max does
 const parsed = new Map(); // draft id -> its row's text, parsed
 const empty = () => ({ staged: [], text: "" });
 const rowsOf = (session) => (view?.drafts || []).filter((d) => d.session === session);
+const rowOf = (session, id) => rowsOf(session).find((d) => d.id === id);
 function draftOf(session) {
   const id = bound.get(session);
   if (id && !leaving.has(id) && (local.has(id) || rowsOf(session).some((d) => d.id === id))) return id;
-  const open = rowsOf(session).filter((d) => !d.held && !leaving.has(d.id));
+  const open = rowsOf(session).filter((d) => !d.held && !leaving.has(d.id) && !beside.has(d.id));
   const pick = open.length ? open[open.length - 1].id : null;
   if (pick) bound.set(session, pick); else bound.delete(session);
   return pick;
@@ -78,23 +83,28 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) saveA
 addEventListener("pagehide", () => saveAll());
 const saveAll = () => { for (const session of [...saving.keys()]) saveNow(session); };
 function edit(session, change, now) {
-  const id = keyOf(session);
+  const id = keyOf(session), mine = local.get(id);
   const was = contentOf(id.startsWith("new:") ? null : id);
-  local.set(id, { ...was, ...local.get(id), ...change, v: (local.get(id)?.v || 0) + 1 });
+  local.set(id, { known: new Set([rowOf(session, id)?.text]), ...was, ...mine, ...change, v: (mine?.v || 0) + 1 });
   const { timer, by = performance.now() + LONGEST } = saving.get(session) ?? {};
   clearTimeout(timer);
   saving.set(session, { timer: setTimeout(() => save(session), now ? 0 : Math.min(PAUSE, by - performance.now())), by });
 }
 // One record per pause: the whole content, or the draft's discarding once
-// it is empty.
+// it is empty, unless it is an edit of a message: only Cancel ends that.
+// Where another device changed the draft since, these words are a draft of
+// their own.
 async function save(session) {
   saving.delete(session);
   let id = keyOf(session);
   const c = local.get(id);
   if (!c) return;
   const value = JSON.stringify({ staged: c.staged, text: c.text, ...(c.on ? { on: c.on } : {}) });
-  const none = !c.text && !c.staged.length;
+  const row = rowOf(session, id);
+  if (row && c.known && !c.known.has(row.text)) { local.delete(id); id = `new:${session}`; }
+  const none = !c.text && !c.staged.length && !editsMine(session);
   if (id.startsWith("new:") && none) { local.delete(id); return renderSaved(session); }
+  c.known?.add(value);
   let raced = null;
   const why = await act((at) => {
     raced = `${at}.0`;
@@ -105,13 +115,14 @@ async function save(session) {
     id = `${at}.0`;
     local.set(id, c);
     bound.set(session, id);
-    return [{ Draft: [id, { Opened: { session } }] }, { Draft: [id, { Text: digest(value) }] }];
+    return [{ Draft: [id, { Opened: { session, at: row?.at } }] }, { Draft: [id, { Text: digest(value) }] }];
   }, none ? [] : [value]);
   if (!why && none && !local.has(id) && bound.get(session) === id) bound.delete(session);
   // Another device edited it first: these words are a draft of their own
-  // now, and this box goes on with them.
-  if (why && rowsOf(session).some((d) => d.id === raced)) {
-    if (local.get(id) === c) { local.delete(id); local.set(raced, c); }
+  // now, and this box goes on with them, and with any typed since.
+  if (why && rowOf(session, raced)) {
+    const words = local.get(id);
+    if (words) { local.delete(id); local.set(raced, words); }
     if (bound.get(session) === id) bound.set(session, raced);
     if (box?.dataset.key === session) syncCompose();
   }
@@ -127,6 +138,7 @@ function saveNow(session) {
 // row is the truth, whichever device changed it last.
 export function settleLocal() {
   for (const [id, c] of local) if (c.n && c.saved === c.v && tab.status(c.n) !== "pending") local.delete(id);
+  for (const [id, n] of gone) if (tab.status(n) !== "pending") { gone.delete(id); leaving.delete(id); }
   if (box) renderSaved(box.dataset.key);
 }
 // Whether the brain has everything this tab put in the session's draft.
@@ -135,7 +147,9 @@ function renderSaved(session) {
   if (box?.dataset.key === session) renderComposeState(byId[session]);
 }
 // After a reload, what this tab changed that the brain has not yet included
-// is in its own records: back into the boxes.
+// is in its own records: back into the boxes, but for a draft it sent or
+// threw away.
+const gone = new Map(); // draft id -> the record that did, until the brain has it
 export function restoreLocal() {
   for (const r of tab.records()) {
     const said = r.what.Said;
@@ -146,8 +160,9 @@ export function restoreLocal() {
       if (e?.Opened) bound.set(e.Opened.session, id);
       if (e?.Text) {
         const value = said.values.find((v) => typeof v === "string" && digest(v) === e.Text);
-        if (value) local.set(id, { ...empty(), ...parse(value), v: 1, saved: 1, n });
+        if (value) local.set(id, { ...empty(), ...parse(value), v: 1, saved: 1, n, known: null });
       }
+      if (e?.Send || e === "Discarded") { gone.set(id, n); leaving.add(id); local.delete(id); }
     }
   }
 }
@@ -332,7 +347,7 @@ export async function editMessage(session, at, said) {
   // the box already matches it, and it is not taken as another device's.
   const why = await act((now) => {
     id = `${now}.0`;
-    local.set(id, { staged, text, on, v: 1, saved: 1, n: Number(now.split(".")[1]) });
+    local.set(id, { staged, text, on, v: 1, saved: 1, n: Number(now.split(".")[1]), known: new Set([value]) });
     editing.set(id, at);
     bound.set(session, id);
     redraw(session, text); box.focus();
@@ -774,6 +789,7 @@ export function takeWords(key) {
   saving.delete(key);
   const draft = unborn(key) ? null : draftOf(key);
   if (draft) leaving.add(draft);
+  for (const d of rowsOf(key)) beside.add(d.id);
   bound.delete(key);
   local.delete(`new:${key}`);
   if (unborn(key)) keepHere(key, empty());

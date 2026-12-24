@@ -481,6 +481,7 @@ let hiddenAt = 0;
 addEventListener("visibilitychange", () => {
   if (document.hidden) {
     hiddenAt = now();
+    if (tab?.ws) tab.apply(tab.ws); // the frame it waits for won't come
     reloadIfIdle();
   } else if (tab?.ws && now() - hiddenAt > 30_000) { count("reconnects: sleep"); tab.relink(); return; }
   tab?.state();
