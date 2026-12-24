@@ -764,6 +764,8 @@ async function submit() {
   if (wrong) { returnWords(key, draft, blocks); return say(`Not sent: ${wrong}`, true); }
   // Words to a task Max paused carry it on.
   const release = t.pause?.by === t.id ? [{ Task: [t.id, { Pause: "Off" }] }] : [];
+  // Words sent while his Stop is still landing are what it stops for.
+  if (t.halting && !at) release.push({ Task: [t.id, { Drain: "Interrupt" }] });
   const sent = mandate ? text : JSON.stringify(message(blocks)), id = digest(sent);
   let as = null;
   const sending = act((at) => {

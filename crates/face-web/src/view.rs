@@ -513,6 +513,8 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
             Some(Draining::Abandoning(s)) => json!({"hard": s.hard}),
             _ => Value::Null,
         },
+        // Whether Max's Stop is still landing.
+        "halting": matches!(t.drain(), Some(Draining::Stopping)),
         "failures": t.live().map_or(0, |l| l.failures),
         "trouble": last.filter(|_| stood.is_none()).map_or(Value::Null, |e| {
             trouble(e, t.live().map_or(0, |l| l.failures))
