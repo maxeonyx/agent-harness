@@ -16,7 +16,7 @@
 //! round on some of that work, and its output is their results, or, naming
 //! none, for words ([`harness_core::call::Wait`]), and no later than its own
 //! time ([`wait_ends`]).
-//! `settings` changes what is the caller's own to set ([`crate::settings`]).
+//! Its settings are the caller's to read, and some to change ([`crate::settings`]).
 //! `message` tells one of the caller's kin something, in the batch that
 //! settles it ([`harness_core::message::Message`]). `stop`
 //! abandons one of those calls and answers with how it ended, and `pass` hands one up the tree
@@ -270,7 +270,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
             "required": ["call", "why"]
         }
     });
-    let tools = vec![
+    let mut tools = vec![
         tool(
             SPAWN,
             Some(
@@ -290,12 +290,12 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         tool(MESSAGE, Some(TEXT), message),
         tool(STOP, Some(TEXT), stop),
         tool(PASS, Some(TEXT), pass),
-        crate::settings::tool(facing),
         crate::open::opener(
             OUTPUT,
             "`call:…`, the label of an earlier call of yours or of an agent you started: what it returned, uncut up to 4 MiB, or, of a command still running, the last it has printed.",
         ),
     ];
+    tools.extend(crate::settings::tools(facing));
     ToolSet {
         sight: Default::default(),
         name: SET.into(),
@@ -418,17 +418,12 @@ pub(crate) fn background_field() -> Value {
 
 /// The `effort` field of an agent a call starts, defaulting to `default`.
 pub(crate) fn effort_field(default: &str) -> Value {
-    effort_levels(format!(
-        "How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}."
-    ))
-}
-
-/// An `effort` field: the levels a face offers.
-pub(crate) fn effort_levels(description: String) -> Value {
     json!({
         "type": "string",
         "enum": Effort::ALL.map(Effort::as_str),
-        "description": description
+        "description": format!(
+            "How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}."
+        )
     })
 }
 

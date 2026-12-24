@@ -2,7 +2,7 @@
 //! names. What opens each kind of thing is a tool of its own set ([`KINDS`]),
 //! on its own limb: a file is the workspace's, the agent's page the `max`
 //! set's, a chat `history`'s, a skill the config's, an earlier call's output
-//! `meta`'s, a web address the `web` set's.
+//! or its own settings `meta`'s, a web address the `web` set's.
 //!
 //! A root declares one definition made from those its agent's sets offer
 //! ([`declared`]), so it names only the kinds that agent can open. A call is
@@ -28,6 +28,7 @@ use crate::history::{CONTEXT, Read};
 use crate::meta::{self, OUTPUT, under};
 use crate::page::{PAGE_EDIT, PAGE_READ, PAGE_WRITE};
 use crate::render::{self, Values, blocks, carried, text};
+use crate::settings::{self, SETTINGS_READ, SETTINGS_WRITE};
 use crate::web::FETCH;
 
 const READ: &str = "read";
@@ -45,15 +46,17 @@ const PAGE: &str = "page";
 
 /// Each tool that opens one kind of thing, and the tool an agent calls for
 /// it. No new context holds the two that edit, which run for those that do.
-const KINDS: [(&str, &str); 10] = [
+const KINDS: [(&str, &str); 12] = [
     (READ, READ),
     (PAGE_READ, READ),
     (CONTEXT, READ),
     (OUTPUT, READ),
     (SKILL, READ),
     (FETCH, READ),
+    (SETTINGS_READ, READ),
     (WRITE, WRITE),
     (PAGE_WRITE, WRITE),
+    (SETTINGS_WRITE, WRITE),
     (EDIT, EDIT),
     (PAGE_EDIT, EDIT),
 ];
@@ -108,6 +111,8 @@ fn kind(tool: &str, path: &str) -> Option<&'static str> {
         (READ, STAGED | SHOWN_PAGE) => Some(PAGE_READ),
         (WRITE, STAGED | SHOWN_PAGE) => Some(PAGE_WRITE),
         (EDIT, STAGED | SHOWN_PAGE) => Some(PAGE_EDIT),
+        (READ, _) if path.starts_with(settings::AT) => Some(SETTINGS_READ),
+        (WRITE, _) if path.starts_with(settings::AT) => Some(SETTINGS_WRITE),
         (READ, _) if path.starts_with("skill:") => Some(SKILL),
         (READ, _) if path.starts_with(CALL) => Some(OUTPUT),
         (READ, _) if path.starts_with("https://") || path.starts_with("http://") => Some(FETCH),
@@ -252,7 +257,7 @@ pub fn lines(n: usize) -> String {
 fn bare(name: &str) -> Value {
     let (description, more, required) = match name {
         WRITE => (
-            "Write the whole of something. To change part of it, use `run`.",
+            "Write what `path` names.",
             json!({ "content": { "type": "string" } }),
             json!(["path", "content"]),
         ),

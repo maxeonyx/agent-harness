@@ -16,7 +16,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | chat-turns | a chat ends its turn while its background work runs; an agent on its own can't | 40 s |
 | wait | a chat takes each background result as it lands, and answers Max during a wait | 40 s |
 | starts (`node demos/starts/starts.mjs`) | an agent starts in a clone made in the same response, and on its directory's `AGENTS.md` as it is now | 30 s |
-| effort (`node demos/effort/effort.mjs`) | an agent changes its own effort mid-turn, and leaves the one Max picked | 30 s |
+| effort (`node demos/effort/effort.mjs`) | an agent reads its settings, changes its effort mid-turn, and leaves the one Max picked | 30 s |
 | messages | agents tell each other things with `message` | 1 min |
 | open-chat | an orchestrator opens a chat for Max, and hears when it is done or abandoned | 30 s |
 | evidence (`node demos/evidence/evidence.mjs`) | a report that names a call brings that call's real output | 1 min |

@@ -55,7 +55,7 @@ use crate::{looks, programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::onward::{Onward, onward};
 use harness_program::run::{self, RUN};
-use harness_program::settings::{SETTINGS, settings};
+use harness_program::settings::{self, SETTINGS, SETTINGS_READ, SETTINGS_WRITE};
 use harness_program::{carry, filter, history, kept, limit, max, open, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
@@ -1733,16 +1733,24 @@ waited on nothing: answer, then {}",
         } else if call.tool == meta::PASS {
             self.hand(&parent, &input, &mut batch)
                 .map(|said| words(&said))
-        } else if [SETTINGS, max::DONE, max::ABANDON].contains(&call.tool.as_str()) {
-            let asked = match call.tool == SETTINGS {
-                true => {
+        } else if [
+            SETTINGS_READ,
+            SETTINGS_WRITE,
+            SETTINGS,
+            max::DONE,
+            max::ABANDON,
+        ]
+        .contains(&call.tool.as_str())
+        {
+            let asked = match call.tool.as_str() {
+                max::DONE | max::ABANDON => max::end(self.state(), &parent, &call.tool, &input)
+                    .map(|(event, said)| (vec![event], said)),
+                tool => {
                     let role = self.state().role(parent.role).expect("the task's role");
                     let effort = (parent.tuning.effort)
                         .or_else(|| harness_provider::effort(&self.value(role.params)));
-                    settings(self.state(), &parent, effort, &input)
+                    settings::run(self.state(), &parent, role, effort, tool, &input)
                 }
-                false => max::end(self.state(), &parent, &call.tool, &input)
-                    .map(|(event, said)| (vec![event], said)),
             };
             match asked {
                 // After its settlement, so an abandon stopping the round

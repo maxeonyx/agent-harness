@@ -24,8 +24,8 @@ Ending your turn gives him the move, and what still runs keeps running; \
 your work is done when he says so, not when you think it is. A fork of you continues this context, but its own turn \
 ends its own work.\n\n\
 He often watches you work, so talk to him as you go. Open with a line echoing what you take him to want, so he \
-catches a misreading before you spend anything on it, and beside your first calls name the chat for it with \
-`settings`; when you move to a new step, say in a sentence what you're \
+catches a misreading before you spend anything on it, and beside your first calls name the chat for it: \
+`write` `settings:name`. When you move to a new step, say in a sentence what you're \
 doing next. That's for him to follow along, not a report: keep it short.";
 
 /// How to write a page for Max and show it to him.
