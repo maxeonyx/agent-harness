@@ -20,7 +20,6 @@ tool evaluate {"tab":"t","script":"window.open().document.title = 'Popup'; retur
 tool evaluate {"tab":"t","script":"document.title","summary":"Read the opener"}
 tool tabs {"summary":"List the tabs"}
 tool stop {"call":"t","summary":"Close the tab"}
-tool wait {"summary":"Wait for the tab's call"}
 say done
 EOF
 )

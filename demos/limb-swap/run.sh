@@ -73,7 +73,6 @@ drive say "$chat" "$(
 tool wait {"on":["b"],"summary":"Wait for the bash"}
 tool tabs {"summary":"List the tabs"}
 tool stop {"call":"t","summary":"Close the tab"}
-tool wait {"summary":"Wait for the tab's call"}
 say done
 EOF
 )" >/dev/null
