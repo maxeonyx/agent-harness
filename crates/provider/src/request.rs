@@ -96,11 +96,13 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// adds `cache_control` to the last block of the entry it names that takes
 /// one (the last `system` block, for a root): a thinking block takes none, so
 /// a message with only those is marked at the entry before it, which caches
-/// a prefix a little shorter. With `changes`, a change of effort is a message
-/// after the entry it names. Without, as for a model that takes none
-/// ([`takes_effort_changes`]), the last is the parameters' effort, and what was
-/// thought after the first is left out,
-/// since the provider may refuse thinking whose earlier messages have changed.
+/// a prefix a little shorter. A root's last `own` blocks are its directory's:
+/// where a mark is left, it goes before them, so agents in other directories
+/// read from the cache all that comes before. With `changes`, a change of
+/// effort is a message after the entry it names. Without, as for a model that
+/// takes none ([`takes_effort_changes`]), the last is the parameters' effort,
+/// and what was thought after the first is left out, since the provider may
+/// refuse thinking whose earlier messages have changed.
 /// Nothing is parsed and written again, so what
 /// was stored is what is sent, except a message holding a block the API would
 /// refuse, which is sent [`acceptable`], and a response holding a server
@@ -111,6 +113,7 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 pub fn body(
     call: &ModelCall,
     base: &[(EntryId, &Entry)],
+    own: usize,
     changes: bool,
     purpose: For,
     mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
@@ -226,7 +229,7 @@ pub fn body(
         .filter(|(_, (id, _))| call.breakpoints.contains(id))
     {
         loop {
-            if let Some(at) = mark_at(&contents[i].1)? {
+            if let Some(at) = mark_at(&contents[i].1, 0)? {
                 marks[i] = Some(at);
                 break;
             }
@@ -238,10 +241,15 @@ pub fn body(
         }
     }
     let system = if root_marked {
-        let at = mark_at(&system)?.ok_or_else(|| {
+        let at = mark_at(&system, 0)?.ok_or_else(|| {
             RequestError("the root's system has no block a breakpoint can mark".into())
         })?;
-        splice(&system, at)
+        let marked = splice(&system, at);
+        let room = own > 0 && call.breakpoints.len() < MAX_BREAKPOINTS;
+        match if room { mark_at(&system, own)? } else { None } {
+            Some(shared) => splice(&marked, shared),
+            None => marked,
+        }
     } else {
         system
     };
@@ -319,15 +327,15 @@ fn members(params: &[u8]) -> Result<&[u8], RequestError> {
 pub const CACHED_FOR_MS: i64 = 60 * 60 * 1000;
 
 /// Where in `blocks` (a JSON array of objects) a breakpoint's mark goes: the
-/// offset of the closing brace of its last block that takes one, or `None`
-/// when no block does.
-fn mark_at(blocks: &[u8]) -> Result<Option<usize>, RequestError> {
+/// offset of the closing brace of the last block that takes one, but for the
+/// `after` that end it, or `None` when no block does.
+fn mark_at(blocks: &[u8], after: usize) -> Result<Option<usize>, RequestError> {
     let parsed: Vec<&RawValue> = serde_json::from_slice(blocks).map_err(|e| {
         RequestError(format!(
             "a breakpoint's entry is not an array of blocks: {e}"
         ))
     })?;
-    let Some(block) = parsed.into_iter().rev().find(|b| {
+    let Some(block) = parsed.into_iter().rev().skip(after).find(|b| {
         let kind: Value = serde_json::from_str(b.get()).unwrap_or_default();
         !UNMARKABLE.iter().any(|u| kind["type"] == *u)
     }) else {
@@ -348,7 +356,9 @@ fn mark_at(blocks: &[u8]) -> Result<Option<usize>, RequestError> {
 
 /// `blocks` with `cache_control` spliced in at `at`, before a block's
 /// closing brace, for an hour: long enough that a context Max comes back
-/// to, or one a restarted brain sends again, still reads its cache.
+/// to, or one a restarted brain sends again, still reads its cache. The plan
+/// charges no less for 5 minutes: 3M tokens written for each took it up 1%
+/// per 0.7M alike (25 Dec 2026).
 fn splice(blocks: &[u8], at: usize) -> Vec<u8> {
     let control: &[u8] = br#","cache_control":{"type":"ephemeral","ttl":"1h"}"#;
     [&blocks[..at], control, &blocks[at..]].concat()

@@ -23,8 +23,8 @@ use harness_core::id::{
 };
 use harness_core::legacy::LimbKind;
 use harness_core::limb::{
-    BROWSER, Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, SHELL, ToolSet,
-    WORKSPACE, Workdir, kind, normal,
+    BROWSER, Defined, Hello, Host, Instruction, Limb, LimbKey, LimbRow, Offer, Prepared, Reach,
+    SHELL, ToolSet, WORKSPACE, Workdir, kind, normal,
 };
 use harness_core::live::Live;
 use harness_core::message;
@@ -903,6 +903,21 @@ impl Brain {
         self.say_task(id, TaskEvent::Drain(Drain::Fail(why.into())))
     }
 
+    /// What the task's working directory, or the one it is moving to, tells
+    /// it: nothing, for a task with none; `None` while its limb has not tried
+    /// to make it ready.
+    fn instructions(&self, task: &Task) -> Option<&[Instruction]> {
+        let state = self.state();
+        let Some(w) = task.moving.clone().or_else(|| state.workdir(task)) else {
+            return Some(&[]);
+        };
+        Some(match &state.prepared(w.limb, &w.dir)?.prepared {
+            Prepared::Ready { instructions } => instructions,
+            // Its files give it nothing, and its tools say why there.
+            Prepared::Failed { .. } => &[],
+        })
+    }
+
     /// A new root for the task from its role's current version, its tool
     /// sets as their limbs describe them and the instructions of its working
     /// directory, or of the one it is moving to, with the bytes it names;
@@ -919,14 +934,7 @@ impl Brain {
             sets.push((limb, self.tool_set(task, &name, limb)?));
         }
         let refs: Vec<(LimbId, &ToolSet)> = sets.iter().map(|(l, s)| (*l, s)).collect();
-        let workdir = match task.moving.clone().or_else(|| state.workdir(task)) {
-            None => Vec::new(),
-            Some(w) => match &state.prepared(w.limb, &w.dir)?.prepared {
-                Prepared::Ready { instructions } => instructions.clone(),
-                // Its files give it nothing, and its tools say why there.
-                Prepared::Failed { .. } => Vec::new(),
-            },
-        };
+        let workdir = self.instructions(task)?;
         let prompt = String::from_utf8_lossy(&self.value(role.prompt)).into_owned();
         Some(
             render::root(
@@ -934,7 +942,7 @@ impl Brain {
                 task.tuning.model(role),
                 &prompt,
                 &refs,
-                &workdir,
+                workdir,
             )
             .map(|new| {
                 let start = TaskStart {
@@ -1163,6 +1171,9 @@ impl Brain {
             .into_iter()
             .map(|(id, entry)| (id, entry.clone()))
             .collect();
+        // As the directory's instructions are now: if they have changed in
+        // number since the root was made, a little more or less is cached.
+        let own = self.instructions(&task).map_or(0, <[_]>::len);
         let db = self.decider.storage().path().to_owned();
         let cancel = Cancel::new();
         let client = self.client.clone();
@@ -1176,6 +1187,7 @@ impl Brain {
                 client.send(
                     &call,
                     &base,
+                    own,
                     |id| store.value(id).ok().flatten(),
                     &stop,
                     |progress| match progress {

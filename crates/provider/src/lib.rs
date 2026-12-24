@@ -10,7 +10,8 @@
 //!
 //! **Bytes.** The body is spliced from stored value bytes. Two things are
 //! added: a breakpoint, as `cache_control` before the closing brace
-//! of the last block of the entry it names, and a change of effort, as a message
+//! of the last block of the entry it names (and where a root's directory's own
+//! blocks begin, [`request::body`]), and a change of effort, as a message
 //! after the entry it names. The response's content is
 //! written once, when it is assembled from the stream; a tool use's input
 //! is kept as the model streamed it. Nothing is parsed and written again.

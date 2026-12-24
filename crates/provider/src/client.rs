@@ -225,7 +225,7 @@ impl Client {
         mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
     ) -> Result<Counted, Error> {
-        let body = || request::body(call, base, false, For::Answer, &mut value);
+        let body = || request::body(call, base, 0, false, For::Answer, &mut value);
         let ask = |body: &[u8]| {
             let mut body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body)
                 .map_err(|e| Error::Request(request::RequestError(e.to_string())))?;
@@ -288,7 +288,8 @@ impl Client {
 
     /// Sends `call`, built by [`request::body`] from `base` (the context it
     /// extends) and the bytes `value` looks up, and streams its response
-    /// through `on`.
+    /// through `on`. `own` is how many of the last blocks of the root's
+    /// `system` are its directory's alone.
     ///
     /// `Err` means nothing was sent: the context or the login is unusable.
     /// Otherwise `on` sees [`Progress::FirstByte`] when `message_start`
@@ -305,13 +306,14 @@ impl Client {
         &self,
         call: &ModelCall,
         base: &[(EntryId, &Entry)],
+        own: usize,
         mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
         mut on: impl FnMut(Progress),
     ) -> Result<Finished, Error> {
         let model = request::model(call, base);
         let changes = model.is_some_and(request::takes_effort_changes);
-        let body = || request::body(call, base, changes, For::Answer, &mut value);
+        let body = || request::body(call, base, own, changes, For::Answer, &mut value);
         let local = model == Some(SCRIPTED);
         let ask = |body: &[u8]| self.respond(body, local, cancel, &mut on);
         without_refused(body, ask, |finished| match &finished.ending {
@@ -335,7 +337,7 @@ impl Client {
     ) -> Result<Usage, String> {
         let model = request::model(call, base);
         let changes = model.is_some_and(request::takes_effort_changes);
-        let body = request::body(call, base, changes, For::Cache, value).map_err(|e| e.0)?;
+        let body = request::body(call, base, 0, changes, For::Cache, value).map_err(|e| e.0)?;
         let mut response = match model == Some(SCRIPTED) {
             true => scripted::respond(&body, cancel, &self.seen),
             false => (self.exchange("POST", PATH, &body, cancel)).map_err(|e| e.to_string())?,
