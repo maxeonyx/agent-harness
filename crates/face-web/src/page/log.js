@@ -201,14 +201,14 @@ async function openLive(s, t, head) {
 // where its reading starts: laid out once, since nothing between reads it.
 function opened(s, t, draw) {
   const from = dock.getBoundingClientRect().top;
-  let glide = null;
+  let glide = () => {};
   stick(() => {
     draw();
     drawTail(s, t);
     if (pane.classList.contains("loading")) glide = settle(t, from);
     if (!s.shown) renderSheet(t);
   });
-  glide?.();
+  glide();
 }
 // The chat read on from the last entry its log holds, after its head moved:
 // a new entry costs its own bytes. One that no longer descends from it (a
