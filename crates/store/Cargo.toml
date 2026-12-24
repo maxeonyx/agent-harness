@@ -9,7 +9,7 @@ description = "A replica's records, the values they name, and its own replica id
 harness-core = { path = "../core" }
 harness-runtime = { path = "../runtime" }
 harness-substrate = { path = "../substrate" }
-rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 serde_json = "1"
 
 [lints]
