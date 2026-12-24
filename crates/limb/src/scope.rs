@@ -11,6 +11,11 @@
 //! this process runs in, so whatever caps a brain (a long run's slice)
 //! caps its limb and the browsers the limb launches.
 //!
+//! An agent's slice ends with the last scope in it ([`end_unused`]), so
+//! the user manager holds those in use, not one for every agent there was.
+//! Its `daemon-reload`, while it answers nobody and no command can start,
+//! took 21 s with 2,900 of them, and takes under one with a few.
+//!
 //! `systemd-run --scope` makes the scope and then becomes the process, so
 //! the process is still the limb's child, with the limb's descriptors.
 //! Whether it got that far is told on a pipe of its own: a shell between
@@ -24,6 +29,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// What the shell between `systemd-run` and the program says once the
 /// scope is made.
@@ -74,6 +80,29 @@ fn own_cgroup() -> Option<(String, String)> {
 pub fn user_manager() -> bool {
     std::env::var_os("XDG_RUNTIME_DIR")
         .is_some_and(|dir| Path::new(&dir).join("systemd/private").exists())
+}
+
+/// Have each agent's slice end once nothing is in it, for the user
+/// manager's lifetime. Nothing where systemd is older than 258: there, a
+/// scope started as its slice ends would be refused.
+pub fn end_unused() -> io::Result<()> {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| replaces()) else {
+        return Ok(());
+    };
+    // systemd reads it for every unit named `harness-*.slice`.
+    let dir = Path::new(&runtime).join("systemd/user/harness-.slice.d");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("unused.conf"), "[Unit]\nStopWhenUnneeded=yes\n")
+}
+
+/// Whether `systemd-run` can start a scope in a slice that is about to
+/// end, by replacing the slice's stop (systemd 258).
+fn replaces() -> bool {
+    static REPLACES: OnceLock<bool> = OnceLock::new();
+    *REPLACES.get_or_init(|| {
+        let asked = Command::new("systemd-run").arg("--job-mode=help").output();
+        asked.is_ok_and(|said| said.status.success())
+    })
 }
 
 /// A command to spawn, and how to know whether it is in its scope.
@@ -128,6 +157,9 @@ pub fn command(
         .arg(format!("--description={}", scope.description));
     if let Some(slice) = scope.slice.clone().or_else(own_slice) {
         command.arg(format!("--slice={slice}"));
+    }
+    if replaces() {
+        command.arg("--job-mode=replace");
     }
     command
         .args(["--", "sh", "-c", WRAPPER, "sh"])

@@ -90,7 +90,9 @@ use harness_core::limb::{
     self, Branch, Instruction, LimbKey, LimbRow, Moved, Offer, Prepared, SHELL,
 };
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_limb::{Limit, Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
+use harness_limb::{
+    Limit, Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock, scope,
+};
 use harness_substrate::Time;
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +141,9 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
         Err(e) => errln!("the commands an earlier instance left running: {e}"),
     }
     shell::yield_to_the_harness();
+    if let Err(e) = scope::end_unused() {
+        errln!("agents' slices stay when nothing is in them: {e}");
+    }
     let inner = Arc::new(inner);
     looking(WORKSPACE, &inner, Inner::restate_changed)?;
     Ok(Arc::new(Workspace { inner }))

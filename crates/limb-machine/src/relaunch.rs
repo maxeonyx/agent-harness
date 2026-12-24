@@ -328,7 +328,7 @@ pub fn relaunch(unit: &str, asked: &Asked, say: &dyn Fn(&str)) -> Ended {
     };
     // Restarts run the new build's command line from now on.
     let unwritten = unit_file(unit, &next)
-        .and_then(|()| systemctl(&["daemon-reload"]).map(|_| ()))
+        .and_then(|()| reread(unit))
         .err()
         .map(|why| {
             format!(
@@ -1470,7 +1470,11 @@ fn exec_quote(word: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// Write `text` to `path`, unless that is what it holds.
 fn write(path: &Path, text: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path).is_ok_and(|held| held == text) {
+        return Ok(());
+    }
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(path, text))
@@ -1489,6 +1493,16 @@ fn runtime() -> PathBuf {
         .map(PathBuf::from)
         // SAFETY: getuid has no preconditions.
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })))
+}
+
+/// Have systemd read `unit`'s file again, if it changed since it last did.
+/// While it reloads, the user manager answers nobody: no agent's command
+/// can start.
+fn reread(unit: &str) -> Result<(), String> {
+    if systemctl(&["show", "-p", "NeedDaemonReload", "--value", unit])? != "no" {
+        systemctl(&["daemon-reload"])?;
+    }
+    Ok(())
 }
 
 /// Stop `unit`: SIGTERM, and the brain drains.
