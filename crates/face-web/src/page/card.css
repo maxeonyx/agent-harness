@@ -73,6 +73,10 @@
   .pane:not(.loading, :has(> .dock[hidden])) { align-self: flex-start; max-height: 100%; }
   .scroll { flex: 1; overflow: auto; overscroll-behavior: contain; scroll-padding-bottom: 2em; touch-action: pan-y; display: flex; flex-direction: column; }
   .scroll > * { flex: none; }
+  /* On a touch screen the bar's room is always kept: with a bar that comes
+     and goes in a pane that fits its content, Chromium 153 lays the whole
+     chat out again at each piece that lands. */
+  @media (pointer: coarse) { .scroll { overflow-y: scroll; } }
   /* As the chat changes, the browser keeps Max's view on what he sees in it
      (scroll anchoring): the first thing in it that it meets in the
      document, in the view less its scroll padding. The anchor is the

@@ -67,12 +67,13 @@ export function clearSheet() {
 // block in view, or with none, where it was. A fold he opened that changed is
 // open again. What is new tints, or the page, if it only lost or moved blocks.
 function change(list) {
+  const make = () => reconcile(sheetEl, list.map((b) => [JSON.stringify(b), () => block(b)]));
+  if (sheetEl.childElementCount === 0) return make();
   const was = [...sheetEl.children], top = scrollEl.scrollTop, view = scrollEl.getBoundingClientRect();
   const folds = () => [...sheetEl.querySelectorAll("details")], named = (d) => d.firstElementChild.textContent;
   const opened = new Set(folds().filter((d) => d.open).map(named));
   const tops = was.map((c) => c.getBoundingClientRect()).map((r) => r.bottom > view.top && r.top < view.bottom ? r.top : null);
-  reconcile(sheetEl, list.map((b) => [JSON.stringify(b), () => block(b)]));
-  if (!was.length) return;
+  make();
   const now = [...sheetEl.children], fresh = now.filter((c) => !was.includes(c));
   for (const d of folds()) if (opened.has(named(d)) && fresh.some((c) => c.contains(d))) d.open = true;
   const at = was.findIndex((c, i) => tops[i] !== null && c.isConnected);

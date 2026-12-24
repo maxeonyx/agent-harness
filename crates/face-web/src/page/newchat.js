@@ -111,8 +111,7 @@ function endFind() {
 }
 findEl.addEventListener("input", seek);
 function seek() {
-  finding = bare(findEl.value.trim());
-  const q = finding, ask = ++asking;
+  const dimmed = finding !== "", ask = ++asking, q = finding = bare(findEl.value.trim());
   hits = []; found = new Set();
   foundEl.replaceChildren(noteEl);
   const latest = (tasks) => tasks.map((t) => ({ task: t.id, at: t.waiting?.since ?? t.created.at, his: !t.owner }))
@@ -123,16 +122,23 @@ function seek() {
     addFound(queue.filter((w) => w.task !== openId).map((w) => ({ task: w.task, at: w.since })).sort((a, b) => b.at - a.at), "Your turn");
     addFound(latest((view?.tasks ?? []).filter((t) => !t.owner && !waits.has(t.id) && t.id !== openId && successor(t.id) === t.id)).slice(0, OTHERS), "Your other chats");
     foundEl.hidden = !hits.length;
+    choose(0);
+    if (dimmed) drawMap();
     return;
   }
   foundEl.hidden = false;
   addFound(latest(view.tasks.filter((t) => bare(t.name).includes(q))));
+  choose(0);
+  drawMap();
   noteEl.textContent = "Searching what was said…";
   setTimeout(() => {
     if (ask !== asking) return;
     getJson(`/find?q=${encodeURIComponent(q)}`, `finding chats that said ${JSON.stringify(q)}`, null).then((said) => {
       if (ask !== asking) return;
+      const first = hits.length === 0;
       addFound(said ?? []);
+      if (first) choose(0);
+      drawMap();
       noteEl.textContent = said ? "Nothing said matches" : "The search failed: type again to retry";
       noteEl.hidden = !!said && hits.length > 0;
     });
@@ -164,8 +170,6 @@ function addFound(more, heading = "") {
     row.onclick = () => open(from + i);
     return row;
   }));
-  if (!from) choose(0);
-  drawMap();
 }
 function choose(i) {
   const rows = foundEl.querySelectorAll(".hit");
