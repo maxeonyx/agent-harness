@@ -215,7 +215,7 @@ more field, `said`: the label (`max:…`) of his words asking"
             }
             "model" => {
                 return Err(
-                    "only Max changes `model`, on his page: another reads your whole context again without its cache"
+                    "only Max changes `model`, on his page: another model would read your whole context again, without its cache"
                         .into(),
                 );
             }
