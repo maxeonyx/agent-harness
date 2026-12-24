@@ -15,8 +15,9 @@
 //! a build before) is sent every row and every stream, as chunks.
 //!
 //! **What crosses.** JSON texts, one a message; to a tab whose link says
-//! `&deflate`, deflated, all of a link's in one stream
-//! ([`harness_face_tab::deflate`]).
+//! `&deflate`, deflated, all of a link's in one stream, a long one in
+//! pieces if its tab can take them (`&deflate=pieces`), which show it that
+//! the link brings something ([`harness_face_tab::deflate`]).
 //!
 //! **Waking.** A link sleeps until its tab speaks, the rows move on or a
 //! stream grows ([`Wake`]); a thread per link reads its socket. A link
@@ -63,6 +64,10 @@ const FIRST_WAIT: Duration = Duration::from_secs(8);
 /// The most a tab's [`Hold`] inflates to: two hundred thousand rows'.
 const HOLD_LIMIT: u64 = 16 << 20;
 
+/// The most of a message in one frame to a tab that takes pieces: under a
+/// second of a weak network (250 kbit/s).
+const PIECE: usize = 16 << 10;
+
 /// What one link has cost the face so far, for `/view`.
 pub(crate) struct Cost {
     replica: ReplicaId,
@@ -105,6 +110,8 @@ struct Link {
     trails: bool,
     /// Its messages' stream, if it reads one (`&deflate`).
     deflate: Option<Deflate>,
+    /// The most of a message it takes in one frame.
+    piece: usize,
     focus: Option<Focus>,
     /// The want the next step answers.
     wanted: Option<u64>,
@@ -158,6 +165,10 @@ impl<S: Source> Face<S> {
             folds,
             trails: request.query("trail").is_some(),
             deflate: request.query("deflate").map(|_| Deflate::default()),
+            piece: match request.query("deflate") {
+                Some("pieces") => PIECE,
+                _ => usize::MAX,
+            },
             focus: None,
             wanted: None,
             publisher: match (request.query("hold"), states) {
@@ -468,15 +479,20 @@ fn task_of(state: &State, running: Running) -> Option<TaskId> {
 
 fn send(tab: &mut WebSocket<TcpStream>, link: &mut Link, down: &Down) -> io::Result<()> {
     let text = serde_json::to_string(down).expect("a view serialises");
-    let message = match &mut link.deflate {
-        Some(deflate) => Message::binary(deflate.frame(&text)?),
-        None => Message::text(text),
+    let messages = match &mut link.deflate {
+        Some(deflate) => (deflate.frame(&text)?.chunks(link.piece))
+            .map(|piece| Message::binary(piece.to_vec()))
+            .collect(),
+        None => vec![Message::text(text)],
     };
-    link.cost
-        .bytes
-        .fetch_add(message.len() as u64, Ordering::Relaxed);
-    link.shipped = Instant::now();
-    tab.send(message).map_err(io::Error::other)
+    for message in messages {
+        link.cost
+            .bytes
+            .fetch_add(message.len() as u64, Ordering::Relaxed);
+        link.shipped = Instant::now();
+        tab.send(message).map_err(io::Error::other)?;
+    }
+    Ok(())
 }
 
 /// Read the tab's socket until it ends, handing each message to the link.

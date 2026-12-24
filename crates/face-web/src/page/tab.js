@@ -63,18 +63,23 @@ const wired = wire().catch(() => {});
 // taken and never answered (WSL's from Windows, a phone between networks),
 // and the browser waits half a minute on it. One not open by its deadline is
 // closed, since the browser opens one socket at a time to a host, and another
-// made, with twice as long: a slow network gets the time it needs.
-export function dial(path, hear, wait = 3000) {
+// made, with twice as long: a slow network gets the time it needs, and the
+// next socket at least twice what this one took.
+let patience = 3000;
+export function dial(path, hear) {
   const ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${path}`);
   ws.binaryType = "arraybuffer";
   hear(ws);
+  const from = performance.now();
+  ws.addEventListener("open", () => { patience = Math.min(Math.max(3000, 2 * (performance.now() - from)), 30_000); });
   setTimeout(() => {
     if (ws.readyState !== WebSocket.CONNECTING) return;
     count("sockets made again: never answered");
     ws.onclose = null;
     ws.close();
-    dial(path, hear, Math.min(2 * wait, 30_000));
-  }, wait);
+    patience = Math.min(2 * patience, 30_000);
+    dial(path, hear);
+  }, patience);
 }
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -130,10 +135,13 @@ const unheard = { received() {}, sent() {}, dropped() {} };
 // hold them at the next open, and the brain's answer to that open sends
 // every row it lags in.
 const KEEP_EVERY = 5000;
+// What a weak network's uplink takes, in bytes a ms (240 kbit/s): what waits
+// on something this page sent allows it this pace.
+export const UPLINK = 30;
 class Replica {
   constructor(id, handle, onView, link) {
     this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.writes = []; this.unwritten = false; this.flushing = Promise.resolve(); this.keeping = null; this.keptOnce = false;
-    this.frames = []; this.stated = 0; this.asked = null; this.unread = 0; this.unreadAt = 0;
+    this.frames = []; this.stated = 0; this.asked = null; this.brought = false; this.out = 0; this.heardOut = 0; this.asking = 0; this.unread = 0; this.unreadAt = 0;
   }
   // `rows`: the rows this device kept (kept.js `keptRows`), which the tab
   // holds and says it holds as it links. Rows the wasm cannot read are not
@@ -239,10 +247,11 @@ class Replica {
   // the page is hidden, when none comes.
   connect() {
     const trail = can.trail === true, hold = trail && can.hold === true, focus = trail && can.focus === true, folds = focus && can.folds === true, deflate = can.deflate === true;
-    const says = Object.entries({ hold, focus, folds, trail, deflate }).filter(([, on]) => on).map(([k]) => `&${k}`).join("");
+    const says = Object.entries({ hold, focus, folds, trail, deflate }).filter(([, on]) => on).map(([k]) => k === "deflate" ? "&deflate=pieces" : `&${k}`).join("");
     tabCall("linking", undefined, this.h);
     this.frames = [];
     this.focusing = focus;
+    this.out = this.heardOut = 0; // the bytes sent on this link, and those of them the brain is known to have
     this.answered = false;
     this.asked = null;
     this.unreadable = false;
@@ -262,6 +271,7 @@ class Replica {
       this.link.received();
       if (!m.data) { if (this === tab) this.unstored(); return; } // the brain's keepalive
       count("bytes in", m.data.length ?? m.data.byteLength);
+      this.brought = true;
       if (!this.frames.length) {
         this.arrived = performance.now();
         if (document.hidden) setTimeout(() => this.apply(ws));
@@ -311,7 +321,7 @@ class Replica {
       if (fresh) liveReset(!this.focusing);
       for (const l of out.live) if (!liveArrived(l)) { count("reconnects: a gap in live text"); return this.relink(); }
     }
-    if (out.answers !== null && out.answers >= this.asked) this.answer();
+    if (out.answers !== null && out.answers >= this.asked) { this.heardOut = this.asking; this.answer(); }
     if (out.rows) {
       if (fresh) count("resyncs");
       if (this === tab) this.link.unstored(false);
@@ -350,9 +360,11 @@ class Replica {
   }
   // Tell the brain what this replica shows (core's `Focus`) and how much of
   // each stream it holds. The step that answers names the statement's number;
-  // with none by 1 s the main tab shows its view behind, and by 5 s it links
-  // afresh, which states it again. A hidden page runs no timers, so it
-  // waits on nothing: the brain pings it.
+  // with none by 1 s the main tab shows its view behind, and once the link has
+  // brought nothing for 5 s, and as long as a weak network takes over what this
+  // page sent ahead of it, it links afresh, which states it again. A view on
+  // its way, or a picture he attached, would start over on a new link. A
+  // hidden page runs no timers, so it waits on nothing: the brain pings it.
   state() {
     if (this.ws?.readyState !== WebSocket.OPEN || !this.focusing) return;
     const main = this === tab, visible = main && !document.hidden;
@@ -368,7 +380,17 @@ class Replica {
     const ws = this.ws;
     clearTimeout(this.behind); clearTimeout(this.lost);
     this.behind = setTimeout(() => { if (this.ws === ws) this.link.behind?.(true); }, 1000);
-    this.lost = setTimeout(() => { if (this.ws === ws) { count("reconnects: focus unanswered"); this.relink(); } }, 5000);
+    this.asking = this.out;
+    const givesUp = (ms) => {
+      this.brought = false;
+      this.lost = setTimeout(() => {
+        if (this.ws !== ws) return;
+        if (this.brought) return givesUp(5000);
+        count("reconnects: focus unanswered");
+        this.relink();
+      }, ms);
+    };
+    givesUp(5000 + Math.min((this.out - this.heardOut) / UPLINK, 60_000));
   }
   // The brain has been quiet for a while. If what this tab said is not in by
   // now, ask whether the brain is held up storing a record, as a full disk
@@ -414,7 +436,7 @@ class Replica {
     if (out.ups.length) count("acts sent again", out.ups.length);
     for (const up of out.ups) this.send(up);
   }
-  send(up) { const text = JSON.stringify(up); this.ws?.send(text); count("bytes out", text.length); this.link.sent(); }
+  send(up) { const text = JSON.stringify(up); this.ws?.send(text); this.out += text.length; count("bytes out", text.length); this.link.sent(); }
   status(n) { return tabCall("status", undefined, this.h, n).out; }
   // The rows that changed since the last call: `{as_of, set, gone}`.
   changed() {

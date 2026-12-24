@@ -1,6 +1,6 @@
 import { $, capital, el, fail, icon, ICONS, kTokens, panel, parse, report, touch, windowSize } from "./base.js";
 import { now, past, waker } from "./clock.js";
-import { act, can, dial, digest, tab } from "./tab.js";
+import { act, can, dial, digest, tab, UPLINK } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
 import { hear, renderLog, rootOf, showKeys, unmovable, working } from "./log.js";
@@ -77,8 +77,11 @@ const asText = (staged) => texts.get(staged) ?? texts.set(staged, JSON.stringify
 const keyOf = (session) => draftOf(session) || `new:${session}`;
 // A change to the draft, saved at the next pause in typing, by LONGEST after
 // the first change not saved, or at once; and as the page hides or goes, which
-// may be the last this tab runs.
-const PAUSE = 600, LONGEST = 3000;  // ms
+// may be the last this tab runs. A save is of the whole draft, so what was
+// staged before goes up again with it: one a weak network takes a while over
+// (a picture) waits that long for more changes, or for the Send, which
+// carries it all anyway.
+const PAUSE = 600, LONGEST = 3000, SLOWEST = 30_000;  // ms
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveAll(); });
 addEventListener("pagehide", () => saveAll());
 const saveAll = () => { for (const session of [...saving.keys()]) saveNow(session); };
@@ -86,9 +89,10 @@ function edit(session, change, now) {
   const id = keyOf(session), mine = local.get(id);
   const was = contentOf(id.startsWith("new:") ? null : id);
   local.set(id, { known: new Set([rowOf(session, id)?.text]), ...was, ...mine, ...change, v: (mine?.v || 0) + 1 });
-  const { timer, by = performance.now() + LONGEST } = saving.get(session) ?? {};
+  const again = Math.min(asText((mine ?? was).staged).length / UPLINK, SLOWEST), slow = again > LONGEST;
+  const { timer, by = performance.now() + (slow ? again : LONGEST) } = saving.get(session) ?? {};
   clearTimeout(timer);
-  saving.set(session, { timer: setTimeout(() => save(session), now ? 0 : Math.min(PAUSE, by - performance.now())), by });
+  saving.set(session, { timer: setTimeout(() => save(session), Math.min(slow ? again : now ? 0 : PAUSE, by - performance.now())), by });
 }
 // One record per pause: the whole content, or the draft's discarding once
 // it is empty, unless it is an edit of a message: only Cancel ends that.
@@ -364,8 +368,19 @@ export async function editMessage(session, at, said) {
 
 // ─── Staging ───────────────────────────────────────────────────────────────
 // What the model reads: images and PDFs as themselves, any other file as
-// its text, named.
-const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+// its text, named. A camera's photo is made as small as the model sees it:
+// it scales down what is over LONG on a side, and its API refuses the
+// largest, while every byte goes up from his phone and back to each device.
+const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"], LONG = 2576;
+async function seen(f) {
+  if (f.type === "image/gif") return f; // it may move
+  const whole = await createImageBitmap(f), by = LONG / Math.max(whole.width, whole.height);
+  if (by >= 1) return f;
+  const small = new OffscreenCanvas(Math.round(whole.width * by), Math.round(whole.height * by)), draw = small.getContext("2d");
+  draw.imageSmoothingQuality = "high";
+  draw.drawImage(whole, 0, 0, small.width, small.height);
+  return small.convertToBlob({ type: f.type, quality: 0.85 });
+}
 const base64 = (f) => new Promise((ok, no) => {
   const r = new FileReader();
   r.onload = () => ok(String(r.result).split(",")[1]);
@@ -374,7 +389,11 @@ const base64 = (f) => new Promise((ok, no) => {
 });
 async function blockOf(f) {
   const name = f.name || "pasted";
-  if (IMAGES.includes(f.type)) return { type: "image", source: { type: "base64", media_type: f.type, data: await base64(f) } };
+  if (IMAGES.includes(f.type)) {
+    // One this browser can't read goes as it is: the model may.
+    const image = await seen(f).catch(() => f);
+    return { type: "image", source: { type: "base64", media_type: image.type, data: await base64(image) } };
+  }
   if (f.type === "application/pdf") return { type: "document", title: name, source: { type: "base64", media_type: f.type, data: await base64(f) } };
   const text = await f.text();
   if (text.includes("\0")) throw new Error(`${name}: the model reads images, PDFs and text, not ${f.type || "this kind of file"}`);
