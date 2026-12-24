@@ -16,12 +16,12 @@ use crate::message::{Kin, MESSAGE, Message, TOLD_AFTER};
 use harness_substrate::{Durability, Folding, Schema};
 
 use crate::build::{BuildId, Launch, Launched};
-use crate::design::{FeedbackEvent, Identity, Look, THEMES};
+use crate::design::{Identity, Look, THEMES};
 use crate::draft::{Draft, DraftEvent, Sent, Typed};
 use crate::fact::{Author, Fact, Refusal, Rejected, Stated};
 use crate::id::{
-    CallId, DeliveryId, EventId, FeedbackId, LimbId, ModelCallId, ReplicaId, RoleId, Seq, TaskId,
-    Time, Timestamp, ValueId,
+    CallId, DeliveryId, EventId, LimbId, ModelCallId, ReplicaId, RoleId, Seq, TaskId, Time,
+    Timestamp, ValueId,
 };
 use crate::legacy::{self, LimbKind, Now};
 use crate::limb::{
@@ -146,9 +146,6 @@ pub struct State {
     signed_out: Option<Timestamp>,
     /// Each task's page, once it has one ([`crate::page`]).
     pages: OrdMap<TaskId, Page>,
-    /// What reached the design keeper, each with what has happened to it
-    /// since, oldest first.
-    feedback: OrdMap<FeedbackId, Vec<FeedbackEvent>>,
     open: Open,
 }
 
@@ -986,8 +983,6 @@ impl State {
             | Fact::Sweep(_)
             | Fact::Tail(_)
             | Fact::Said(_)
-            | Fact::Fix(_)
-            | Fact::Redacted(_)
             | Fact::Blind(_)
             | Fact::Person(_)
             | Fact::Attributed(_) => self.fold_outside(record)?,
@@ -1124,20 +1119,6 @@ impl State {
                 page.apply(event, record.at).ok_or(Rejected::NotForTask)?;
                 self.pages.insert(*task, page);
             }
-            Fact::Feedback(id, event) => {
-                let events = match event {
-                    FeedbackEvent::Given(_) => {
-                        if self.feedback.contains_key(id) {
-                            return Err(Rejected::Exists);
-                        }
-                        minted(id.0, record)?;
-                        Vec::new()
-                    }
-                    _ => self.feedback.get(id).cloned().ok_or(Rejected::Unknown)?,
-                };
-                self.feedback
-                    .insert(*id, [events, vec![event.clone()]].concat());
-            }
         }
         self.last = Some(record.seq);
         Ok(())
@@ -1168,8 +1149,6 @@ impl State {
         | Fact::Sweep(_)
         | Fact::Tail(_)
         | Fact::Said(_)
-        | Fact::Fix(_)
-        | Fact::Redacted(_)
         | Fact::Blind(_)
         | Fact::Person(_)
         | Fact::Attributed(_) = fact
@@ -1293,7 +1272,7 @@ impl State {
                 }
                 Fact::Call(_, CallEvent::Abandon | CallEvent::Backgrounded) => true,
                 Fact::Focus(_) | Fact::Seen(_) | Fact::Shown(_) | Fact::Draft(..) => true,
-                Fact::Page(..) | Fact::Feedback(..) => false,
+                Fact::Page(..) => false,
                 Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) | Fact::Unknown(_) => true,
                 Fact::Launched(_)
                 | Fact::Shutdown { .. }
@@ -1311,8 +1290,6 @@ impl State {
                 | Fact::Sweep(_)
                 | Fact::Tail(_)
                 | Fact::Said(_)
-                | Fact::Fix(_)
-                | Fact::Redacted(_)
                 | Fact::Blind(_)
                 | Fact::Person(_)
                 | Fact::Attributed(_) => unreachable!("decided above"),
@@ -3451,11 +3428,6 @@ impl State {
             });
         }
         due
-    }
-
-    /// What reached the design keeper, each with what has happened to it.
-    pub fn feedback(&self) -> impl Iterator<Item = (&FeedbackId, &Vec<FeedbackEvent>)> {
-        self.feedback.iter()
     }
 
     pub fn draft(&self, id: DeliveryId) -> Option<&Draft> {

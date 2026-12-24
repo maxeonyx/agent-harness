@@ -80,7 +80,7 @@ pub enum Inline {
     Text(String),
     Code(String),
     /// The few words Max must read first: drawn at the theme's bold
-    /// weight ([`crate::design::Face::bold`]).
+    /// weight.
     Strong(Vec<Inline>),
     /// A link out: drawn underlined in the theme's accent, never as a pill.
     Link {

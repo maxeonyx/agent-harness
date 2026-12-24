@@ -9,11 +9,10 @@ use serde_json::value::RawValue;
 use crate::build::Launched;
 use crate::call::CallEvent;
 use crate::delivery::{Content, Delivery};
-use crate::design::FeedbackEvent;
 use crate::draft::DraftEvent;
 use crate::id::{
-    CallId, DeliveryId, EventId, FeedbackId, LimbId, ModelCallId, ReplicaId, Seq, TaskId, Time,
-    Timestamp, ValueId,
+    CallId, DeliveryId, EventId, LimbId, ModelCallId, ReplicaId, Seq, TaskId, Time, Timestamp,
+    ValueId,
 };
 use crate::limb::{Defined, Description, Prepared, Reach};
 use crate::model_call::ModelCallEvent;
@@ -23,7 +22,7 @@ use crate::resource::Change;
 use crate::role::Role;
 use crate::task::TaskEvent;
 use crate::value::Bytes;
-use crate::words::{Attributed, Fix, Redacted, Said};
+use crate::words::{Attributed, Said};
 
 /// One fact as its decider folds it: where it took effect, the decider's
 /// clock there, who stated it, and the fact's own identity.
@@ -168,9 +167,6 @@ pub enum Fact {
     /// A task's page changed or was shown to Max ([`crate::page`]). Stated
     /// by the brain.
     Page(TaskId, PageEvent),
-    /// What reaches the design keeper about how pages look or read
-    /// ([`crate::design::Feedback`]). Stated by the brain.
-    Feedback(FeedbackId, FeedbackEvent),
     /// The harness has a claude.ai login again: ends the wait that
     /// [`crate::model_call::Ending::SignedOut`] began, and any
     /// [`crate::model_call::Ending::Limited`] one, since the login may be
@@ -197,12 +193,6 @@ pub enum Fact {
     /// Max said these words in another tool. Stated as a reading is, by the
     /// limb that reads the place's source.
     Said(Said),
-    /// A correction of some words, range for range. Stated by no one until
-    /// the brain checks a fix against both texts.
-    Fix(Fix),
-    /// A value's bytes are purged. Stated by no one until every replica
-    /// purges them.
-    Redacted(Redacted),
     /// A source no code reads, or no longer a gap. Stated by Max, or by the
     /// brain for an agent.
     Blind(Blind),
@@ -288,7 +278,6 @@ impl Fact {
             Fact::Ranking(Ignored {}) => {}
             Fact::Focus(Ignored {}) => {}
             Fact::Page(_, event) => event.values(&mut values),
-            Fact::Feedback(_, _) => {}
             Fact::Reading(Reading {
                 thing: _,
                 says,
@@ -308,18 +297,8 @@ impl Fact {
                 values.push(*words);
                 by.values(&mut values);
             }
-            Fact::Fix(Fix {
-                of,
-                to,
-                edits: _,
-                by,
-            }) => {
-                values.extend([*of, *to]);
-                by.values(&mut values);
-            }
             Fact::Sweep(Sweep { by, .. })
             | Fact::Tail(Tail { by, .. })
-            | Fact::Redacted(Redacted { by, .. })
             | Fact::Attributed(Attributed { by, .. }) => by.values(&mut values),
             Fact::Blind(Blind { source: _, why: _ }) => {}
             Fact::Person(Person {

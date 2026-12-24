@@ -1100,7 +1100,6 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             format!("{} presented its page to Max", name(*id))
         }
         Fact::Page(id, PageEvent::Asked {}) => format!("an ask on {}'s page", name(*id)),
-        Fact::Feedback(_, _) => "feedback for the design keeper".into(),
         Fact::Face(replica) => format!("tab {replica} is Max's"),
         Fact::Reading(r) => format!("read {}", r.thing),
         Fact::Sweep(s) => match &s.outcome {
@@ -1123,8 +1122,6 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             Some(entry) => format!("Max says whose {entry} in {} is", a.session),
             None => format!("Max says whose {} is", a.session),
         },
-        Fact::Fix(_) => "a fix of Max's words".into(),
-        Fact::Redacted(r) => format!("redacted: {}", r.why),
         Fact::Blind(b) => match &b.why {
             Some(why) => format!("nothing reads {}: {why}", b.source.0),
             None => format!("{} is no longer a gap", b.source.0),

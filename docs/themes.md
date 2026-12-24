@@ -2,7 +2,7 @@
 
 You make the next theme, or take one further. A theme is one area's art: every agent in the area gets its own painting of it, behind its whole chat window. There are more areas than themes, and Max wants "to be able to spin up additional themes at will", each as good as the set he called "Absolute beast. I love it."
 
-The contract is the top comment of `crates/face-web/src/page/theme.js`, the concept is `Theme` in `crates/core/src/design.rs`, and the bars are in `demos/themes/themes.mjs`. The set is every `theme-*.js`: each opens with what it depicts, who each agent is, its technique, and what was tried and dropped and why. Read them all, and look at the whole set side by side before choosing a direction.
+The contract is the top comment of `crates/face-web/src/page/theme.js`, the concept opens `crates/core/src/design.rs`, and the bars are in `demos/themes/themes.mjs`. The set is every `theme-*.js`: each opens with what it depicts, who each agent is, its technique, and what was tried and dropped and why. Read them all, and look at the whole set side by side before choosing a direction.
 
 ## What a theme must be
 

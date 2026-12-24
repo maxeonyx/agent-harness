@@ -1,11 +1,8 @@
-//! Messages and watches: the two relationships between tasks that own
-//! nothing.
+//! Messages: words one agent tells another.
 //!
 //! **Concept.** Owning is the one relationship tasks have: an agent hears
-//! from what it started, when it ends. A message lets one live agent tell
-//! another something now, and a watch lets an agent be told when work it
-//! did not start ends. Neither owns: a message's call settles at once, and
-//! a watched task's end is only reported to the watcher.
+//! from what it started, when it ends. A message owns nothing: it lets one
+//! live agent tell another something now, and its call settles at once.
 //!
 //! **Vision.** "Two relationships that own nothing: messages and watches"
 //! (`vision.md`). "We need an ability for a parent agent to pass messages to
@@ -22,21 +19,13 @@
 //! **Built.** The `meta` tool `message` states a message
 //! ([`crate::delivery::Content::Message`]) in the batch that settles its
 //! call, and a [`crate::call::Wait`] with `on` empty waits for words.
-//! **Not yet folded.** `CallEvent::Watches(TaskId)` in
-//! [`crate::call::CallEvent`]; `Dep::Said(DeliveryId)` and `Legs::said`
-//! holding each said line on the map. Each new record kind is read by a
-//! brain deployed before any brain writes it, so a relaunch back never
-//! meets a record it can't fold.
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{CallId, TaskId, ValueId};
+use crate::id::{CallId, ValueId};
 
 /// The `meta` tool one agent tells another with.
 pub const MESSAGE: &str = "message";
-
-/// The `history` tool an agent watches work it did not start with.
-pub const WATCH: &str = "watch";
 
 /// How long, in milliseconds, a message waits for its recipient's round to
 /// end by itself, and each call of it has had since it was made, before the
@@ -136,42 +125,4 @@ pub enum Kin {
     Member,
     /// Another live chat that faces Max, when this one faces him too.
     Peer,
-}
-
-impl Kin {
-    /// What this task is to the other.
-    pub fn inverse(self) -> Kin {
-        match self {
-            Kin::Owner => Kin::Member,
-            Kin::Member => Kin::Owner,
-            Kin::Peer => Kin::Peer,
-        }
-    }
-}
-
-/// The input of a `watch` call: be told when a task this agent did not
-/// start ends.
-///
-/// **Concept.** A watch is background work of the watcher's, under the name
-/// it gives, held until the watched task ends, and settled with what its
-/// owner hears: its result, or that it was abandoned, with its report.
-/// The brain states `CallEvent::Watches(task)` when it runs one, as it
-/// states a wait ([`crate::call::Wait`]), so the fold knows what it waits
-/// on. A watch on a task that can't end before the watcher does would
-/// close a circle of waits, so it settles at once and says why: the
-/// watcher is inside the watched task's work, or something inside it
-/// watches the watcher, directly or through others. A finished task is
-/// read, with `read`, rather than watched.
-///
-/// **Vision.** "The watch isn't ownership, so the watch just gets told it
-/// was abandoned"; "deadlock prevention by directed acyclic graph" (Max,
-/// 28 Oct). "Can an agent, like, join an already finished thing that isn't
-/// one thing that it spawned? Like, form a connection in the graph that
-/// isn't something that itself started [...] I think yes. As we said, it's
-/// not ownership though" (Max, 2 Nov). On 13 Nov Harness uptime waited over
-/// 70 minutes for a pull request Harness Features was to hand it when the
-/// agent writing it finished: a watch on that agent would have woken it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Watch {
-    pub task: TaskId,
 }

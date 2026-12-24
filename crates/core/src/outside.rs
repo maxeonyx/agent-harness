@@ -9,8 +9,7 @@
 //! saying whether the source could be read at all and which things it
 //! confirmed unchanged. Everything Max sees is a view over those facts:
 //! [`Known`] (what a thing is, read when, unchanged as of when, and why it
-//! may be stale) and [`Mismatch`] (what the harness holds to be so against
-//! what the source says).
+//! may be stale).
 //!
 //! The outside world is not a replica. GitHub, a calendar and the meter
 //! keep no log in the harness's order, so the harness holds only what it
@@ -29,8 +28,7 @@
 //! Serves: list 5.1 (nobody types state), 5.2 (every stated fact shows
 //! when it was last read and from where), 5.3 (done means something to
 //! look at), 5.4 to 5.4.3 (picked up soon and cheaply by code; only what
-//! changed read again; an agent only for judgement), 5.6 (a regular check
-//! lists mismatches), 5.7 (what it cannot see, it says); the vision's
+//! changed read again; an agent only for judgement), 5.7 (what it cannot see, it says); the vision's
 //! "waiting on the outside world is code"; Underview's "each fact has one
 //! writer" and "never write state the source owns".
 
@@ -202,8 +200,7 @@ impl Performer {
 /// rests on a reading can cite it by its [`EventId`] and still find it
 /// after the thing has moved on.
 ///
-/// **Derived from it.** [`Known`], the age marks on every page, and
-/// [`Mismatch`].
+/// **Derived from it.** [`Known`], and the age marks on every page.
 ///
 /// Serves: list 5.2 (when it was last read and from where), 5.4.2 (only
 /// what changed is read again, and only what changed is written).
@@ -750,52 +747,6 @@ pub enum Stale {
     /// the version held: the reader no longer watches it, or has not swept
     /// since this reading.
     Unwatched,
-}
-
-/// What the harness holds to be so about a thing, in terms a reading can
-/// check.
-///
-/// **Concept.** The seam to the intent model: an item that rests on an
-/// outside thing states what it expects of it, and the regular check
-/// compares that with the newest reading. A predicate only: what shows a
-/// thing done is the reading's [`Ended::Done`], and why the item believes
-/// it is what the item rests on (a span of Max's words).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Expect {
-    /// It has ended, done ("that's done").
-    Done,
-    /// It is still open.
-    Open,
-    /// It is this party's move.
-    Whose(Party),
-}
-
-impl Expect {
-    /// Whether what the source says bears this out at `now`.
-    pub fn holds(&self, says: &Says, now: Timestamp) -> bool {
-        match self {
-            Expect::Done => matches!(says.ended, Some(Ended::Done(_))),
-            Expect::Open => says.ended.is_none(),
-            Expect::Whose(party) => says.ended.is_none() && &says.whose_at(now) == party,
-        }
-    }
-}
-
-/// A belief the outside world contradicts, or cannot confirm.
-///
-/// **View.** For each claim an item makes about a thing, the newest
-/// reading's [`Says`] does not bear out the [`Expect`], or there is no
-/// reading. Generic over the claim's id, which the intent model owns.
-///
-/// Serves: list 5.6 (a regular check lists the mismatches), and the
-/// episode where Max says "that's done" of a PR GitHub says is open.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mismatch<C> {
-    pub claim: C,
-    pub thing: Thing,
-    pub expected: Expect,
-    /// The reading that contradicts it; `None` when it has never been read.
-    pub found: Option<EventId>,
 }
 
 /// A map keyed by [`Thing`], kept as a list of pairs, since JSON keys are

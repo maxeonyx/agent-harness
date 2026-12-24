@@ -265,8 +265,7 @@ impl State {
     /// The outside facts' authorship rule, the part that holds whatever
     /// order the record is folded in: a reader's facts come from a limb,
     /// made by code; what Max knows of gaps and people comes from Max, or
-    /// the brain for an agent. A fix and a redaction are stated by no one
-    /// until their folds check them. Which limb may state a reader fact is
+    /// the brain for an agent. Which limb may state a reader fact is
     /// the grant, checked once, as the record is decided
     /// ([`State::admit`]).
     pub(super) fn authorised_outside(&self, by: &Author, fact: &Fact) -> bool {
@@ -280,7 +279,6 @@ impl State {
             Fact::Said(s) => read(&s.by),
             Fact::Blind(_) | Fact::Person(_) => matches!(by, Author::Max | Author::Brain),
             Fact::Attributed(a) => matches!(by, Author::Max) && a.by == Performer::Max,
-            Fact::Fix(_) | Fact::Redacted(_) => false,
             _ => unreachable!("authorised_outside is given only the outside's facts"),
         }
     }

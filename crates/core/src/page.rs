@@ -9,7 +9,7 @@
 //! path `page`, and `present`, which shows him the page and ends the turn.
 //! The page has no enforced structure: what goes on it, and in what order,
 //! is the agent's, in the body language's small vocabulary
-//! ([`crate::body`]), and the design system ([`crate::design::Design`])
+//! ([`crate::body`]), and the design language ([`crate::design`])
 //! draws it.
 //!
 //! **Folded so far.** A page is [`crate::fact::Fact::Page`], held by

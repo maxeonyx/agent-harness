@@ -1,4 +1,4 @@
-// The themes an area wears (`Theme` in crates/core/src/design.rs), the kit their grounds are painted
+// The themes an area wears (crates/core/src/design.rs), the kit their grounds are painted
 // with, and how the face dresses a chat window in one (ground.js) and paints its ground (painter.js).
 //
 // A theme is the module theme-<name>.js, whose default export is

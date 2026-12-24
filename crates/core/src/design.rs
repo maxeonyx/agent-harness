@@ -1,114 +1,61 @@
-//! The design system pages are drawn in, the themes they wear, the look
-//! each agent is given, and how what Max says about the look reaches the
-//! agent that keeps it.
+//! How pages look: the language every page shares, the themes areas wear,
+//! and the look each agent is given.
 //!
-//! Not yet folded: see [`crate::page`].
+//! **Concept.** Agents never style: a page is one free markdown body
+//! ([`crate::body`]), and the face draws it in the language, in the task's
+//! look ([`Look`]).
+//!
+//! **The language is the same on every page.** It is what Max learns once,
+//! so that on any agent's page he knows where to look:
+//! - Labels. Nothing names a part with a label: a heading states a fact
+//!   or names what Max answers under it. No small labels above things, no
+//!   cues to scroll, and no line about the page itself, such as whether it
+//!   still holds.
+//! - Faces. The theme's display face for headings and the window's
+//!   titles; one reading face for prose; one UI face for small text and
+//!   data; one mono face for literal text. Only the display face varies by
+//!   theme.
+//! - Sizes. Three, on one scale: a heading (22 px on a desktop, 20 on a
+//!   phone), every level alike; reading (16.5, 16); small (14.5), for
+//!   labels and data alike.
+//! - Weights. Regular, and bold for the few words the agent marks as what
+//!   Max must read first, at the theme's bold. Nothing is
+//!   italic, since italic is harder for him to read.
+//! - Measure and space. One column, at most 768 px with its padding, or
+//!   the log's width when the page sits in the log; literal text too wide
+//!   for it scrolls in its own frame. Space separates: 0.7 em after a
+//!   paragraph, 0.9 em after a table or figure, and 1.5 em above a
+//!   heading, so it opens a section.
+//! - No cards. Nothing is boxed but literal text (code, a prepared call),
+//!   on the theme's tint. Hairlines separate the rows of a table and
+//!   nothing else.
+//! - Nothing pressable is a pill: links, folds and live names each look
+//!   like what they are.
+//! - Marks. Filled is reached or true; hollow is not yet. Each state has
+//!   one colour and one shape ([`Tone`]), the same on the page, the map
+//!   and in figures. Lines say the same: solid exists, dashed
+//!   will exist, dotted and struck goes away.
+//! - Change. What changed since he last looked carries a bar in the left
+//!   gutter. Nothing else uses the gutter.
+//! - His words. Max's own words, wherever they appear, hang from a 2 px
+//!   rule: orange while he drafts, the line colour once sent.
+//! - One floating surface: a live name's popover, only while pointed at.
+//!
+//! **A theme is where Max is; an identity is who.** Any number of agents
+//! wear one theme at once, each with its own painting of it, told apart by
+//! colour as well as composition ([`Identity`]). A theme varies only its
+//! ground, its palette and its display face, so it can't change what the
+//! language means. What one must be, and how one is made: `docs/themes.md`.
+//!
+//! Serves: "we should have a design language for the text"; "the agent
+//! shouldn't be in charge of the styling"; "less is more, okay? But more
+//! content, less noise"; "easy for me to see whereabouts I'm at".
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{DeliveryId, RoleId, TaskId, ValueId};
-use crate::resource::Observation;
+use crate::id::TaskId;
 
-/// The shared design system: one visual language, the themes, the guide,
-/// and the agent that keeps them.
-///
-/// **Concept.** Everything about how a page looks and reads, owned in one
-/// place and by one agent ([`Design::keeper`]), read from files in the
-/// repo and versioned as a role is. Agents never style: a page is one free
-/// markdown body, laid out the way its content reads best, in the body's
-/// vocabulary ([`crate::body`]), and the face draws it in the language, in
-/// the task's look ([`Look`]). A change here reaches every page, old versions
-/// included, from its next open: a page open on Max's screen is never
-/// redrawn under him.
-///
-/// **The language is the same on every page.** It is what Max learns once,
-/// so that on any agent's page he knows where to look:
-/// - Labels. Nothing names a part with a label: a heading states a fact
-///   or names what Max answers under it. No small labels above things, no
-///   cues to scroll, and no line about the page itself, such as whether it
-///   still holds.
-/// - Faces. The theme's display face for headings and the window's
-///   titles; one reading face for prose; one UI face for small text and
-///   data; one mono face for literal text. Only the display face varies by
-///   theme.
-/// - Sizes. Three, on one scale: a heading (22 px on a desktop, 20 on a
-///   phone), every level alike; reading (16.5, 16); small (14.5), for
-///   labels and data alike.
-/// - Weights. Regular, and bold for the few words the agent marks as what
-///   Max must read first, at the theme's bold ([`Face::bold`]). Nothing is
-///   italic, since italic is harder for him to read.
-/// - Measure and space. One column, at most 768 px with its padding, or
-///   the log's width when the page sits in the log; literal text too wide
-///   for it scrolls in its own frame. Space separates: 0.7 em after a
-///   paragraph, 0.9 em after a table or figure, and 1.5 em above a
-///   heading, so it opens a section.
-/// - No cards. Nothing is boxed but literal text (code, a prepared call),
-///   on the theme's tint. Hairlines separate the rows of a table and
-///   nothing else.
-/// - Nothing pressable is a pill: links, folds and live names each look
-///   like what they are.
-/// - Marks. Filled is reached or true; hollow is not yet. Each state has
-///   one colour and one shape ([`Tone`]), the same on the page, the map
-///   and in figures. Lines say the same: solid exists, dashed
-///   will exist, dotted and struck goes away.
-/// - Change. What changed since he last looked carries a bar in the left
-///   gutter. Nothing else uses the gutter.
-/// - His words. Max's own words, wherever they appear, hang from a 2 px
-///   rule: orange while he drafts, the line colour once sent.
-/// - One floating surface: a live name's popover, only while pointed at.
-///
-/// **A theme varies only what makes an agent its own** ([`Theme`]): its
-/// ground, its palette and its display face. Because a theme is typed, not
-/// a stylesheet, it cannot reach the rest.
-///
-/// Serves: "we should have a design language for the text"; "the use of
-/// plain font versus bold versus italics, sizing of fonts, cards or not,
-/// pills or not. These kind of things need to be consistent across things,
-/// but there's also things that shouldn't be consistent across things, and
-/// we need to get that right"; "the agent shouldn't be in charge of the
-/// styling"; "less is more, okay? But more content, less noise".
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Design {
-    /// The language: the one stylesheet every theme shares, written against
-    /// the tokens a [`Theme`] sets, and nothing else.
-    pub language: ValueId,
-    /// The themes offered, and those proposed to Max.
-    pub themes: Vec<Theme>,
-    /// What a task holding the `max` set is told about its page: what
-    /// earns a place, what to cut, the body's vocabulary ([`crate::body`]),
-    /// and how a turn ends. One guide, so
-    /// how pages read has one owner and one address, as how they look does.
-    pub guide: ValueId,
-    /// The role of the standing agent that owns the design: the one address
-    /// for what Max says about how pages look or read, from any page
-    /// ([`Feedback`]), kept for this role while no keeper runs. It hands
-    /// the work to standing agents of its own: the art (grounds, palettes,
-    /// new themes, held as a set so they stay distinct), the language
-    /// (type, marks, components), and the guide (what a really good report
-    /// holds).
-    ///
-    /// Nobody judges their own work. A fix goes to the agent that made the
-    /// thing, resumed while it lives, or to a fresh one that starts from its
-    /// file. Taste work (a new theme, "not beautiful enough", "these look
-    /// alike") goes to two or three makers on materially different
-    /// directions; then a critic that made none of it judges the result
-    /// against Max's words, and `max-advocate` judges which findings he
-    /// would act on. What he has said about the design is kept in the
-    /// design system's files beside what it is about, never only in an
-    /// agent's context.
-    pub keeper: RoleId,
-    /// How long the face waits for a ground, on Max's own device, before it
-    /// keeps the paper and reports a [`Fault`]. The page never waits for
-    /// its ground: dictation starts as a page opens, so the face paints in a
-    /// worker, off the page's thread, shows the paper until the painting
-    /// arrives, and keeps each painting by theme, identity, size and build,
-    /// in memory and in the browser's IndexedDB, so a reload paints nothing.
-    pub paint_ms: u32,
-    /// The files this version was read from.
-    pub source: Option<Observation>,
-}
-
-/// The themes the harness gives areas, by [`Theme::name`], in the order a
+/// The themes the harness gives areas, by name, in the order a
 /// new area takes them when none is worn more recently than another. Each
 /// is the page's `theme-<name>.js`.
 pub const THEMES: &[&str] = &[
@@ -129,127 +76,6 @@ pub const THEMES: &[&str] = &[
     "illumination",
 ];
 
-/// An art direction an agent's page wears.
-///
-/// **Concept.** A finished piece of design, made with care in the design
-/// system's files by the keeper's art agent, and never by an agent at run
-/// time. It has three parts, and only these, so a theme can't change what
-/// the language means: a ground, a palette and a display face.
-///
-/// **The theme says where Max is; the identity says who.** Any number of
-/// agents wear one theme at once, each with its own painting of it, told
-/// apart by colour as well as composition ([`Identity`]): the same high
-/// country, one at a rose dusk and one in silver morning light. So a theme
-/// has no variants. Themes differ from each other in what they look at and
-/// how they are made, not only in colour: Tussock looks across a
-/// landscape, Harbour down on a chart, Kauri up through a forest, Pāua
-/// into shell, Marama at the moon over the sea, Puāwai close in on a plant
-/// in flower. How a new one is made: `docs/themes.md`.
-///
-/// Serves: Max's "really elegant and artistic [...] beautiful backgrounds,
-/// UI themes, design systems, etc. that can be swapped between to make an
-/// agent and its page unique"; "agents don't design their own themes";
-/// "easy for me to see whereabouts I'm at"; backgrounds "5 times better",
-/// not "10% better".
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Theme {
-    /// `harbour`.
-    pub name: String,
-    /// What it is, as Max sees it when he changes an area's theme: "A
-    /// hand-tinted chart of a harbour: depth lines, soundings and a quiet
-    /// sea."
-    pub about: String,
-    pub palette: Palette,
-    pub display: Face,
-    /// Its ground: an ES module whose `paint(ctx, scene)` paints into a 2D
-    /// canvas, given the canvas's size, the task's [`Identity`], the box the
-    /// first text in the window sits in, which it keeps calm, and in a chat
-    /// window the text's column, which it keeps open. Deterministic in its identity and size, so
-    /// the same agent looks the same in every face and the keeper can paint
-    /// again exactly what Max saw ([`Screen`]). Each part of the painting (the
-    /// sun, the ridges, the coast) draws from its own stream of the seed, so
-    /// revising one part leaves the rest of every agent's painting where it
-    /// was. It paints in a worker, with no page to touch, lettering only in
-    /// the theme's display face. Painted once for the task's chat window, never animated: it fills
-    /// the window behind whatever it shows, the chat or a page, and holds
-    /// still while the text scrolls over it, each block of text on a veil over
-    /// the painting that keeps its ink at 7:1.
-    ///
-    /// The face runs only grounds a version of the design system declared,
-    /// since a ground is a program and a page body may hold none. Before a
-    /// version is merged, its check paints every ground at phone,
-    /// desktop and thumbnail sizes for a set of identities, and holds it to
-    /// its bars: the cover ink on the ground in the first text's box at 7:1
-    /// for 95% of it and never under 4.5:1; the body's ink at 7:1 over the box
-    /// the text covers, with its veil; a thumbnail that reads as its
-    /// theme; identities planned one after another told apart at a glance;
-    /// the same pixels painted twice; and a phone's paint time.
-    pub ground: ValueId,
-    /// How many identities its ground paints told apart at a glance, in
-    /// the order the art agent set and checked by eye: slot 0 the area's
-    /// main agent, then each next agent as far from those before as the
-    /// art allows ([`Identity::slot`]).
-    pub slots: u8,
-    /// Shown to Max on the keeper's page and never offered to an agent: a
-    /// new theme waits for his choice, so no agent can lock in one he then
-    /// rejects.
-    pub proposed: bool,
-}
-
-/// A theme's colours: its paper, its inks, its accent, its figures' fills,
-/// and the inks for text set on its ground.
-///
-/// **Concept.** The tokens the language's stylesheet is written against.
-/// The design system's check lists a palette whose text is under 4.5:1 on
-/// its paper, whose figure fills are too close to tell apart, or whose
-/// accent or fills read as a state tone (above all as orange, which is
-/// always Max's move), so a theme never makes a mark lie.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Palette {
-    pub paper: Rgb,
-    /// Headings, bold, the first column of a table.
-    pub ink: Rgb,
-    /// Reading text.
-    pub body: Rgb,
-    /// Small text that can wait: table headers, dates.
-    pub muted: Rgb,
-    /// Hairlines.
-    pub line: Rgb,
-    /// The ground under literal text, and groups in figures.
-    pub tint: Rgb,
-    /// Links, and the theme's own touch: never a state.
-    pub accent: Rgb,
-    /// Fills for up to four kinds of thing in a figure (`f1`..`f4`).
-    pub figure: [Rgb; 4],
-    /// Display text's ink, set straight on the ground.
-    pub cover_ink: Rgb,
-    /// Reading text's ink, on the ground.
-    pub cover_body: Rgb,
-}
-
-/// A colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Rgb(pub [u8; 3]);
-
-/// A theme's display face.
-///
-/// **Concept.** The one typeface a theme chooses, for headings and the
-/// window's titles, upright only. Its bold is set per face so
-/// that bold looks equally bold in every theme. The reading, UI and mono
-/// faces are the language's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Face {
-    /// `Fraunces`.
-    pub family: String,
-    /// Its font files.
-    pub files: Vec<ValueId>,
-    /// The weight bold is drawn at: 640 for Fraunces.
-    pub bold: u16,
-    /// Variable axes, as CSS `font-variation-settings`: `"SOFT" 100,
-    /// "opsz" 72`.
-    pub axes: Option<String>,
-}
-
 /// What a task wears: its theme, and who it is among the agents wearing it.
 ///
 /// **Concept.** Given by the harness when the task starts, never chosen by
@@ -268,7 +94,7 @@ pub struct Face {
 /// design their own themes. They only inform their own themes".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Look {
-    /// A [`Theme::name`].
+    /// One of [`THEMES`].
     pub theme: String,
     pub identity: Identity,
 }
@@ -296,7 +122,7 @@ pub struct Look {
 /// identity somehow incorporated too".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
-    /// Which of the theme's identities ([`Theme::slots`]) it wears.
+    /// Which of the theme's identities it wears.
     pub slot: u8,
     /// Whose id seeds the composition: the task's own, or for a resume its
     /// source's.
@@ -307,103 +133,6 @@ pub struct Identity {
     /// The child numbers from `root` down to the task, each its place among
     /// its siblings by creation; empty for `root` itself.
     pub line: Vec<u32>,
-}
-
-/// What reaches the design keeper about how pages look or read: Max's
-/// words, or a ground that failed on his screen.
-///
-/// **Concept.** Max gives his feedback to whichever agent he is reading,
-/// and that agent has no say over its look or its page's form: his words
-/// reach the keeper through whoever he tells. Feedback is kept as a fact,
-/// open until the keeper answers it ([`FeedbackEvent`]), and addressed to
-/// the keeper's role rather than to a task: nothing he says is lost while
-/// no keeper runs, a second comment during a fix is never dropped, and a
-/// keeper that wakes fresh reads what is open.
-///
-/// Serves: "if I give feedback on the styling, I'm going to give it to that
-/// agent, so it needs to be able to pass it on, even though it's not able
-/// to action it itself".
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Feedback {
-    /// His words, which carry the [`Screen`] he was looking at.
-    Words {
-        words: DeliveryId,
-        /// The agent he said them to.
-        by: TaskId,
-        /// That agent's note on what he seems to mean, if it adds one:
-        /// empty when his words stand alone.
-        note: String,
-    },
-    /// A ground that failed in his tab, reported by the face itself, once
-    /// per tab, ground, identity and failure. It needs nothing from him.
-    Fault(Box<Fault>),
-}
-
-/// What happens to a piece of feedback, folded from
-/// `Fact::Feedback(FeedbackId, FeedbackEvent)`: open from `Given` until
-/// `Answered`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FeedbackEvent {
-    Given(Feedback),
-    /// A merged commit answers it: a change live on every page from its
-    /// next open, or only his words recorded in the design system's files.
-    /// His rejection of the answer is new feedback.
-    Answered {
-        /// It names this feedback in its message.
-        commit: String,
-        /// What changed, for Max, beside his words.
-        note: String,
-    },
-}
-
-/// What was on Max's screen when he spoke, set by the face as he sends.
-///
-/// **Concept.** What he saw, as values rather than a picture, so any agent
-/// can draw it again, before and after a change, with no screenshot and no
-/// work data leaving the page. Only what can't be derived: the task's look
-/// is fixed, and the design version is the one that stood at the time. His
-/// words carry it, and every agent can read it ("he was on his phone").
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Screen {
-    /// Whose page.
-    pub task: TaskId,
-    /// The page version drawn; `None`: none was presented.
-    pub version: Option<u32>,
-    pub viewport: Viewport,
-    /// CSS pixels from the top.
-    pub scroll: u32,
-    /// How long the ground took to paint; `None`: it didn't finish.
-    pub paint_ms: Option<u32>,
-}
-
-/// A screen's size, in CSS pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Viewport {
-    pub width: u32,
-    pub height: u32,
-    /// Device pixels per CSS pixel, in percent: 300 on a 3x phone.
-    pub scale_percent: u16,
-}
-
-/// A ground that threw or passed [`Design::paint_ms`] on Max's screen.
-///
-/// **Concept.** The page never pays for a broken ground: the face paints
-/// off the page's thread, stops at the deadline, and draws the theme's
-/// paper instead.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fault {
-    pub screen: Screen,
-    /// The browser's user agent, since a phone's GPU is not the check's.
-    pub device: String,
-    pub failure: Failure,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Failure {
-    /// Its message and stack.
-    Threw(String),
-    /// Stopped at the deadline.
-    Slow,
 }
 
 /// The state tones: whose move a thing is, the same colour and shape on
