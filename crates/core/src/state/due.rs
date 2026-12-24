@@ -84,14 +84,15 @@ impl State {
     }
 
     /// Whether calls written with what starts or moves the task still run,
-    /// so its directory may not be there yet. A fresh agent takes its turn
-    /// among its parent's calls as another call to the machine would: it
-    /// starts once those written before its spawn on its limb have ended,
-    /// but for any that only runs in the background. A task moves once its
-    /// round is over.
+    /// so its directory may not be there yet, or not as it will be. A fresh
+    /// agent, and a resumed one, takes its turn among its parent's calls as
+    /// another call to the machine would: it starts once those written before
+    /// its spawn on its limb have ended, but for any that only runs in the
+    /// background. A fork starts beside them. A task moves once its round is
+    /// over.
     pub fn preceded(&self, task: &Task) -> bool {
         match (&task.life, task.scope) {
-            (Life::Starting, Scope::Spawn(spawn)) => {
+            (life, Scope::Spawn(spawn)) if *life == Life::Starting || self.resuming(task) => {
                 let limb = self.workdir(task).map(|w| w.limb);
                 limb.is_some()
                     && (self.earlier(self.agent_call(spawn)))
@@ -102,6 +103,20 @@ impl State {
             }
             _ => false,
         }
+    }
+
+    /// Whether the task resumes another and has done nothing yet: it is
+    /// ready, still where that one ended.
+    fn resuming(&self, task: &Task) -> bool {
+        let Origin::Resume { from } = task.origin else {
+            return false;
+        };
+        let ended = (self.tasks.get(&from))
+            .and_then(|t| t.context())
+            .map(|c| c.head);
+        matches!(task.phase(), Some(Phase::Ready))
+            && ended.is_some()
+            && task.context().map(|c| c.head) == ended
     }
 
     /// Whether the directory the task's next new root is for is there, as
@@ -148,12 +163,13 @@ impl State {
         waits
     }
 
-    /// Whether a ready task that is moving waits for the directory it moves
-    /// to. One that cannot be made does not hold it: it stays where it is,
-    /// and is told why. Nor does any hold a task that is ending, which moves
-    /// no more.
+    /// Whether a ready task waits for its directory: one that is moving, for
+    /// the one it moves to, and one resumed, for the calls written before it
+    /// ([`State::preceded`]). One that cannot be made does not hold it: it
+    /// stays where it is, and is told why. Nor does any hold a task that is
+    /// ending, which moves no more.
     fn arriving(&self, task: &Task) -> bool {
-        task.moving.is_some()
+        (task.moving.is_some() || self.preceded(task))
             && !task.ends()
             && !matches!(self.directory(task), Some(Directory::Unmade(_)))
             && !self.unready(task).is_empty()

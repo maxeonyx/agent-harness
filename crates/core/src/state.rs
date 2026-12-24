@@ -455,11 +455,11 @@ pub enum Hold {
 /// to "why is nothing happening?".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Waiting {
-    /// On its limbs, before its first root, or one in a directory it moves
-    /// to: the limbs hosting its tool sets that have not connected and
-    /// described themselves (a process starting), and the limb of that
-    /// directory while it is not ready, or the calls that may make it still
-    /// run. Empty when they all are, and the brain is rooting it. Each says
+    /// On its limbs, before its first root or as it resumes, or one in a
+    /// directory it moves to: the limbs hosting its tool sets that have not
+    /// connected and described themselves (a process starting), and the limb
+    /// of that directory while it is not ready, or the calls that may make it
+    /// still run. Empty when they all are, and the brain is rooting it. Each says
     /// why its last process failed, or why its directory could not be made
     /// ([`Reach::Failed`], [`Prepared::Failed`]): Max sees why it is stuck,
     /// and can stop it.
@@ -3127,8 +3127,8 @@ impl State {
 
     /// The working directories `limb` is asked for: each one a dispatched
     /// call runs in, and each a live agent works in, starts in or moves to,
-    /// with those agents. One an agent will start in or move to is asked for
-    /// once the calls written with that have run ([`State::preceded`]),
+    /// with those agents. One an agent will start or resume in, or move to,
+    /// is asked for once the calls written with that have run ([`State::preceded`]),
     /// since they may be what makes it.
     fn workdirs(
         &self,
@@ -3155,7 +3155,7 @@ impl State {
             }
         }
         for task in self.live() {
-            if task.life != Life::Starting {
+            if task.moving.is_some() {
                 ask(self.workdir(task), Some(task));
             }
             if !self.preceded(task) {

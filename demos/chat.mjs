@@ -50,8 +50,8 @@ export function brain(name) {
     at, dir, drive, port, get, entries, blocks, results,
     // The tools it holds, as its requests give them.
     tools: async (chat) => get(`/value/${(await entries(chat))[0].tools.value}`),
-    // The task called `name`.
-    task: async (called) => Object.values((await get("/view")).rows).map((r) => r.Task).find((t) => t?.name === called),
+    // The newest task called `name`.
+    task: async (called) => Object.values((await get("/view")).rows).map((r) => r.Task).filter((t) => t?.name === called).sort((a, b) => a.created.at - b.created.at).at(-1),
     // Max starts a chat in `where`, and it settles: its id.
     start(role, where, said) {
       const chat = drive("chat", role, where, said);
