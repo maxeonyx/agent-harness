@@ -576,12 +576,10 @@ impl State {
                     (None, _) => true,
                     // A program is gone once its calls are.
                     (Some(_), Runs::Brain) if record.routes.is_some() => !self.calling(record),
-                    (Some(_), Runs::Process) => match connection {
-                        Some(_) => record.stopping.is_none_or(|s| {
-                            needed_by(readers).is_some_and(|by| s.deadline > by.max(s.asked.at))
-                        }),
-                        None => true,
-                    },
+                    (Some(_), Runs::Process) => record.stopping.is_none_or(|s| {
+                        needed_by(readers).is_some_and(|by| s.deadline > by.max(s.asked.at))
+                            || connection.is_none() && now >= s.deadline
+                    }),
                     (Some(_), _) => false,
                 };
                 if due {

@@ -282,7 +282,7 @@
 //!
 //! # Lifecycle of a call
 //!
-//! A call ([`call::Call`]): a tool use of a response, a background call, Max's act, or a member's spawn. Each arrow is a [`call::CallEvent`] or the [`state::Todo`] that states it. A limb settles its own calls; the brain settles the ones it runs. `Todo::Interrupt` is read off a [`call::CallEvent::Abandon`] (Max's Stop, an agent's `stop`) or off the drain of every task reading the call, and a later one with less time tightens `Stopping`. A call that is Stopping settles Unknown the same way when its limb goes.
+//! A call ([`call::Call`]): a tool use of a response, a background call, Max's act, or a member's spawn. Each arrow is a [`call::CallEvent`] or the [`state::Todo`] that states it. A limb settles its own calls; the brain settles the ones it runs. `Todo::Interrupt` is read off a [`call::CallEvent::Abandon`] (Max's Stop, an agent's `stop`) or off the drain of every task reading the call, and a later one with less time tightens `Stopping`. A limb that isn't connected has until the stop's deadline to come back and say how it ended.
 //!
 //! ```mermaid
 //! ---
@@ -294,11 +294,11 @@
 //!   Made -->|"No such tool, so it fails:<br/>Todo::Unroutable"| Settled
 //!   Made -->|"Stopped before it was sent:<br/>Todo::Interrupt, Interrupted"| Settled
 //!   Dispatched -->|"A call on a machine's limb is stopped:<br/>Todo::Interrupt, Brain::interrupt"| Stopping
-//!   Dispatched -->|"A call on a machine's limb is stopped, its limb not connected:<br/>Todo::Interrupt, Unknown"| Settled
 //!   Dispatched -->|"It ran: a limb, Voice::settle,<br/>or the brain, spawn, read, settle_scope"| Settled
 //!   Dispatched -.->|"Its round stops waiting on it, and it runs on:<br/>Max's words or interrupt, an agent's message,<br/>or its time limit: CallEvent::Backgrounded"| Dispatched
 //!   Dispatched -.->|"Max's read of the brain an earlier brain was running:<br/>run again, Todo::Dispatch"| Dispatched
 //!   Stopping -->|"The limb settles it:<br/>Voice::settle, Interrupted or the outcome it reached"| Settled
+//!   Stopping -->|"Its deadline comes, its limb not connected:<br/>Todo::Interrupt, Unknown"| Settled
 //!   Settled -.->|"A second Settled, only after Unknown"| Late["The real outcome"]
 //!   Settled["CallEvent::Settled<br/>Completed, Failed, Refused,<br/>Interrupted or Unknown"]
 //! ```

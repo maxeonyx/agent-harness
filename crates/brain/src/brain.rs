@@ -2284,7 +2284,8 @@ you as a message when it settles. {finish}"
 
     /// Stop a call: ask its limb, with time to stop gracefully before the
     /// tasks reading it must have stopped; settle it at once if it never
-    /// went, or give it up as unknown if its limb cannot be reached to ask.
+    /// went, or give it up as unknown if that time came with its limb not
+    /// linked. A relaunched brain links its limbs again in well under it.
     fn interrupt(&mut self, id: CallId) -> Acted {
         let record = self.state().call(id).expect("a call to interrupt");
         let limb = record.limb;
@@ -2293,7 +2294,9 @@ you as a message when it settles. {finish}"
         }
         let settled = if record.dispatched.is_none() {
             Some(Outcome::Interrupted { partial: None })
-        } else if limb.is_some_and(|l| self.state().connected(l).is_none()) {
+        } else if record.stopping.is_some_and(|s| now() >= s.deadline)
+            && limb.is_some_and(|l| self.state().connected(l).is_none())
+        {
             Some(Outcome::Unknown)
         } else {
             None
@@ -2633,13 +2636,6 @@ pub fn next(
     let mut values = Vec::new();
     let mut appends = Vec::new();
     let mut renders = Vec::new();
-    if first && let Some(brief) = render::briefing(state, value, &local, task) {
-        appends.push(user(render::blocks(&brief), &mut values));
-        renders.push(Span {
-            from: Rendered::Note(Note::Brief),
-            blocks: brief.len(),
-        });
-    }
     let forked = match task.origin {
         Origin::Fork { .. } | Origin::Aside { .. } if first => calls(),
         _ if unanswered => calls()
@@ -2667,6 +2663,22 @@ pub fn next(
         appends.push(user(render::blocks(&turn.blocks), &mut values));
     }
     renders.extend(turn.renders);
+    if first && let Some(brief) = render::briefing(state, value, &local, task) {
+        // Before the rest, but after the results of a round, for an agent
+        // resumed in the middle of one: the API takes no words before them.
+        let (message, span) = match calls().is_empty() {
+            true => (0, 0),
+            false => (appends.len(), renders.len()),
+        };
+        appends.insert(message, user(render::blocks(&brief), &mut values));
+        renders.insert(
+            span,
+            Span {
+                from: Rendered::Note(Note::Brief),
+                blocks: brief.len(),
+            },
+        );
+    }
     // The parameters keep the effort the context began at, as parameters of
     // its own when that is not the role's.
     let began = match &before {

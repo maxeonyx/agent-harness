@@ -1362,7 +1362,12 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
                 " when you were written to"
             },
         ),
-        _ => format!("Your earlier `{tool}` call, whose outcome was unknown, did finish"),
+        _ => match outcome {
+            Outcome::Interrupted { .. } => {
+                format!("Your earlier `{tool}` call, whose outcome was unknown, was stopped")
+            }
+            _ => format!("Your earlier `{tool}` call, whose outcome was unknown, did finish"),
+        },
     };
     let mut told = vec![text(&format!("[harness] {what}:\n{}", said.join("\n")))];
     let blocks = content.as_array().into_iter().flatten();
@@ -1388,6 +1393,13 @@ fn stopped(state: &State, values: Values, call: CallId, outcome: &Outcome) -> St
             partial.as_ref().map(|o| values(o.model)),
             "is stopped".to_owned(),
         ),
+        Outcome::Unknown => {
+            let name = meta::background_name(state, call);
+            return format!(
+                "[harness] {name} was to stop, but its machine could not be reached to stop it. \
+                 If it runs on, it is stopped once its machine is reached, and you are told how it ended."
+            );
+        }
         _ => (
             serde_json::to_vec(&outcome_content(values, outcome).0).ok(),
             "had ended by itself".to_owned(),

@@ -567,10 +567,10 @@ pub enum Todo {
     /// The call's tool is not in its task's binding: settle it as failed,
     /// saying so.
     Unroutable(CallId),
-    /// Stop the call. If it was dispatched and its limb is connected, commit
-    /// [`CallEvent::Stopping`], with time to stop gracefully before
-    /// [`State::stop_by`] where its readers have a deadline; its row in the
-    /// limb's view shows the deadline. If its limb is unreached, settle it as
+    /// Stop the call. If it was dispatched, commit [`CallEvent::Stopping`],
+    /// with time to stop gracefully before [`State::stop_by`] where its
+    /// readers have a deadline; its row in the limb's view shows the
+    /// deadline. If the limb is still unreached when that comes, settle it as
     /// unknown, so a dead limb never holds a task (its real outcome is still
     /// taken if it comes back); if it was never dispatched, settle it as
     /// interrupted. Due again when a reader's deadline comes before the
@@ -3663,7 +3663,7 @@ impl State {
     }
 
     /// Whether Max said `words` to `task` and one of its requests has read
-    /// them.
+    /// them, or he started it with them.
     pub fn read_words(&self, task: &Task, words: ValueId) -> bool {
         let his = |d: &DeliveryId| {
             self.deliveries.get(d).is_some_and(|d| {
@@ -3672,10 +3672,11 @@ impl State {
                     && d.delivery.content == Content::Words(words)
             })
         };
-        (self.model_calls.values())
-            .filter(|m| m.call.task == task.id)
-            .flat_map(|m| &m.call.renders)
-            .any(|r| matches!(&r.from, Rendered::Delivery(d) if his(d)))
+        task.by.is_none() && task.mandate.text == words
+            || (self.model_calls.values())
+                .filter(|m| m.call.task == task.id)
+                .flat_map(|m| &m.call.renders)
+                .any(|r| matches!(&r.from, Rendered::Delivery(d) if his(d)))
     }
 
     /// Messages to the task that no request has read yet, oldest first: of
