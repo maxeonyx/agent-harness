@@ -88,7 +88,7 @@
     {/if}
     {#if chats.length > 0}
       <table class="used">
-        <thead><tr><th>This harness's use, by chat</th><th>5-hour</th><th>Weekly</th></tr></thead>
+        <thead><tr><th>Used here, by chat</th><th>5-hour</th><th>Weekly</th></tr></thead>
         <tbody>
           {#each chats as c (c)}
             <tr><td>{c.name}</td><td class="n">{pct(c.five_hour)}</td><td class="n">{pct(c.seven_day)}</td></tr>
