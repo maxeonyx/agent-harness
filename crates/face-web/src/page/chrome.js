@@ -1,5 +1,5 @@
 import { mount } from "svelte";
-import { $, fail, icon } from "./base.js";
+import { $, fail, icon, parse } from "./base.js";
 import { holdOf, view } from "./map.js";
 import { fit, setNewPoint } from "./camera.js";
 import { go, NEW } from "./card.js";
@@ -15,21 +15,24 @@ import Usage from "./Usage.svelte";
 // browser shows a notification from nowhere else. A click brings the tab
 // forward with that chat open. One goes once its chat no longer waits on him,
 // wherever he answered it. The browser asks his permission at his first touch
-// of the page.
-let notified = null;
+// of the page. Those he has been told of outlast a reload, which a deploy
+// makes: what comes to wait on him meanwhile is told after it.
+let notified = parse(sessionStorage.getItem("notified"));
 const worker = navigator.serviceWorker?.register("/page/sw.js", { scope: "/" }).catch((e) => fail("registering the service worker, so a request that hangs is not asked again and nothing notifies", e));
 navigator.serviceWorker?.addEventListener("message", (e) => { if (e.data?.open) go(e.data.open); });
 navigator.serviceWorker?.startMessages();
 addEventListener("pointerdown", () => { if (window.Notification?.permission === "default") Notification.requestPermission(); }, { once: true });
 export async function notify(queue) {
-  const before = notified;
-  notified = new Set(queue.map((q) => q.task));
+  const before = notified, tasks = queue.map((q) => q.task);
+  if (before?.join() === tasks.join()) return;
+  notified = tasks;
+  sessionStorage.setItem("notified", JSON.stringify(tasks));
   if (!before || window.Notification?.permission !== "granted") return;
   const reg = await worker;
-  if (reg && [...before].some((id) => !notified.has(id))) for (const n of await reg.getNotifications()) if (!notified.has(n.tag)) n.close();
+  if (reg && before.some((id) => !notified.includes(id))) for (const n of await reg.getNotifications()) if (!notified.includes(n.tag)) n.close();
   if (!document.hidden) return;
   for (const q of queue) {
-    if (before.has(q.task) || !reg) continue;
+    if (before.includes(q.task) || !reg) continue;
     reg.showNotification(q.name, { body: "Your turn", tag: q.task, data: q.task }).catch((e) => fail(`notifying that ${q.name} waits on Max`, e));
   }
 }

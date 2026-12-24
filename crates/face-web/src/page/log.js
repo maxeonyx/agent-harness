@@ -414,14 +414,14 @@ export async function renderLog(t) {
   const seen = t.head;
   if (s.seen !== seen) {
     s.seen = seen;
-    const head = t.head, moved = s.head !== head;
-    if (moved && head && !s.live) load(t);
+    const head = t.head;
+    if (head && !s.live) load(t);
     // One read of the chat at a time, each from where the last left it.
     const next = () => (s.live ? followLive : openLive)(s, t, head);
-    const ok = await (moved && head ? (s.following = s.following.then(next, next)) : true);
+    const ok = await (head ? (s.following = s.following.then(next, next)) : true);
     if (logState !== s || s.seen !== seen) return;
     if (!ok) { s.seen = undefined; return; }
-    if (moved) s.head = head;
+    s.head = head;
   }
   // A row that changes while the chat is read is drawn after it: the log
   // opens at its end once, with the chat in it, and a reply that streamed
@@ -709,11 +709,9 @@ function entry(s, into, e, t, before, only) {
       } else if (his) {
         if (!run) {
           const mine = run = { by: "max", at: who.at, el: el("div", "entry said"), bubble: null, on: null, said: [] };
-          // His message: edit it, unless the agent finished and is read-only,
-          // or it follows a compaction's report, which no response wrote and
-          // the brain moves no task back to (`State::been_at`).
-          const reported = before?.role === "assistant" && !before.response;
-          if (!reported && !s.past && !readOnly(t) && !$(".moves", into)) {
+          // His message: edit it where the brain can go back to before it,
+          // unless the agent finished and is read-only.
+          if (e.edit && !s.past && !readOnly(t) && !$(".moves", into)) {
             mine.el.append(moves([
               ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, before?.id, mine.said)],
             ]));

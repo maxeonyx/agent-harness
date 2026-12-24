@@ -1,6 +1,6 @@
 import { mount, unmount } from "svelte";
 import { $, el, fail, leafEl, logEl, nextFrame, panel, touch } from "./base.js";
-import { act, can, digest, focusMoved } from "./tab.js";
+import { act, can, digest, focusMoved, tab } from "./tab.js";
 import { byId, parentOf, positions, view } from "./map.js";
 import { cam, camFor, cardAsLeft, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, heldFrom, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
@@ -91,7 +91,7 @@ export function route() {
   const { task: id, at } = hashed();
   const known = id && (byId[id] || (id === NEW && view));
   const folded = id && can.folds === true && TASK.test(id);
-  const to = known || folded || (id && !view) ? id : null;
+  const to = known || folded || (id && !tab?.answered) ? id : null;
   if (id && !to) missing();
   // Going elsewhere mid-flight turns the card round where it is; one that
   // can't be shown yet moves nothing.
@@ -199,19 +199,21 @@ function missing() {
   inform("There is no chat at that link");
 }
 // A chat asked for before there is anything to show of it: given up if it
-// doesn't come once the brain is there to send it.
+// doesn't come within 5 s of the brain's answer.
 let pendingOpen = null;
 function expect(id, at, stays) {
   const p = pendingOpen = { id, at, stays };
   focusMoved();
+  let answered = 0;
   const giveUp = () => {
     if (pendingOpen !== p) return;
-    if (!view) { setTimeout(giveUp, 5000); return; }
+    answered = tab?.answered ? answered + 1 : 0;
+    if (answered < 5) { setTimeout(giveUp, 1000); return; }
     pendingOpen = null;
     focusMoved();
     missing();
   };
-  setTimeout(giveUp, 5000);
+  setTimeout(giveUp, 1000);
 }
 // The open card's flight, for task `to`, begun: from its node, or from where
 // the card is, if it `stays` or was turned back to. Null if it has no place.

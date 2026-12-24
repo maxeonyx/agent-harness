@@ -1,4 +1,4 @@
-import { $, el, fail } from "./base.js";
+import { $, el, fetched } from "./base.js";
 import { ended, fillMembers, keep, logState, result, toolRow } from "./log.js";
 
 // ─── What a program ran: the calls of a `run`, under its line ──────────────
@@ -15,7 +15,7 @@ import { ended, fillMembers, keep, logState, result, toolRow } from "./log.js";
 // A row's record `r` (log.js `toolRow`) holds `ran`, what its line says: `{
 // id, made, settled, failed, running, now }`; and `list`, its calls while it
 // is open.
-const STEP = 100, BEAT = 1000, AGAIN = 5000;
+const STEP = 100, BEAT = 1000;
 
 // `ran` on the line of `r`, and followed while the program runs.
 export function tell(s, r, ran) {
@@ -41,20 +41,15 @@ async function follow(s, r) {
   await null;
   while (logState === s && r.row.isConnected && r.ran.running) {
     const got = await read(s, `/calls/${r.ran.id}?seen=${r.ran.made}.${r.ran.settled}`);
-    if (got) { tell(s, r, got); r.list?.read(); }
-    await pause(got ? BEAT : AGAIN);
+    if (!got) return;
+    tell(s, r, got); r.list?.read();
+    await pause(BEAT);
     await seen();
   }
   r.following = false;
 }
-// What the face answers at `url`, or null: the log closed, or there is no
-// brain to ask just now (it is relaunching, or the device is offline).
-async function read(s, url) {
-  const r = await fetch(url, { cache: "no-store", signal: s.abort.signal }).catch(() => null);
-  if (r?.ok) return r.json().catch(() => null);
-  if (r) fail("reading what a program ran", new Error(`HTTP ${r.status} for ${url}`));
-  return null;
-}
+// What the face answers at `url`, or null once the log closed.
+const read = (s, url) => fetched(url, "reading what a program ran", s.abort.signal);
 
 // The calls of `r`'s program, under its line while it is open. `d` is what
 // their rows draw with, `calls` each call drawn, in order, with its record.

@@ -981,7 +981,8 @@ impl<S: Source> Face<S> {
     /// many as one answer's budget allows ([`bound`]), but for the root's
     /// system prompt and tools, which the log draws only when opened, and
     /// which come by reference ([`reference`]). Read for `task`, each says
-    /// where it has versions ([`versions`]).
+    /// where it has versions ([`versions`]), and each it was sent that it can
+    /// go back to before ([`State::been_at`]) says so (`edit`).
     fn context(
         &self,
         stream: &mut impl Write,
@@ -995,8 +996,9 @@ impl<S: Source> Face<S> {
             let whole = state.context(head);
             visited.chain += whole.len();
             let ids: Vec<EntryId> = whole.iter().map(|(id, _)| *id).collect();
-            // Only what grew from the task's context's start has versions:
-            // going back past a checkpoint is not a choice Max makes here.
+            // Only what grew from the task's context's start has versions, or
+            // can be edited: going back past a checkpoint is not a choice Max
+            // makes here.
             let start = task.and_then(|t| {
                 let start = state.task(t)?.context()?.start;
                 Some((t, ids.iter().position(|id| *id == start)?))
@@ -1035,7 +1037,7 @@ impl<S: Source> Face<S> {
         let kept = span.entries.start - first..span.entries.end - first;
         // What each response cost and when it came, and who wrote each
         // block of what the harness sent.
-        let (chain, before, sent, mut versions) = {
+        let (chain, before, sent, mut versions, edits) = {
             let state = self.read();
             let chain: Vec<(EntryId, Entry, (Value, Option<ModelCall>))> = held[kept.clone()]
                 .iter()
@@ -1055,6 +1057,24 @@ impl<S: Source> Face<S> {
                     Some((id, versions(&state, task, id, entry, &mut visited)?))
                 })
                 .collect();
+            // Not after a compaction's report, which is no request or
+            // response of the task's ([`State::been_at`]).
+            let edits: BTreeSet<EntryId> = (start.into_iter())
+                .flat_map(|(task, start)| {
+                    let state = &state;
+                    let after = move |i: usize, before: EntryId| {
+                        i == start + 1
+                            || i > start
+                                && (state.response(before).is_some()
+                                    || state.rendered(task, before).is_some())
+                    };
+                    (chain.iter().enumerate())
+                        .filter(move |(i, (_, entry, _))| {
+                            entry.parent().is_some_and(|before| after(at + i, before))
+                        })
+                        .map(|(_, (id, ..))| *id)
+                })
+                .collect();
             // What the first follows, which says how it is drawn: a
             // compaction shows between its carry and that.
             let before = (chain.first())
@@ -1064,7 +1084,7 @@ impl<S: Source> Face<S> {
                     Some(Entry::Root(_)) | None => (id, "root"),
                 })
                 .map(|(id, role)| json!({"id": id.to_string(), "role": role}));
-            (chain, before, sent, versions)
+            (chain, before, sent, versions, edits)
         };
         let mut by = authors(sent, &|id| self.source.value(id));
         let entries: Vec<Value> = chain
@@ -1104,6 +1124,9 @@ impl<S: Source> Face<S> {
                     });
                     if let Some(mark) = served.and_then(|s| s.mark) {
                         entry["cut"] = mark.to_string().into();
+                    }
+                    if edits.contains(&id) {
+                        entry["edit"] = true.into();
                     }
                     if let Some(v) = versions.remove(&id) {
                         entry["versions"] = v;

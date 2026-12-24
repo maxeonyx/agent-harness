@@ -1,12 +1,12 @@
 import { $, fail } from "./base.js";
 import { boot, tab } from "./tab.js";
-import { byId, forgetRows, takeChange } from "./map.js";
+import { forgetRows, takeChange } from "./map.js";
 import "./camera.js";
 import { refresh } from "./draw.js";
 import "./hover.js";
 import "./chrome.js";
 import "./actions.js";
-import { hashed, moving, NEW, openId, openPending, route } from "./card.js";
+import { hashed, openId, openPending, route } from "./card.js";
 import { settleLocal } from "./compose.js";
 import "./newchat.js";
 import "./hints.js";
@@ -16,6 +16,8 @@ import { drawnAfter, staged } from "./health.js";
 // The replica the page's rows came from: one that replaces it, its storage
 // restored, starts from no rows.
 let source = null;
+// Whether the link the page opened with has been gone to.
+let followed = false;
 // `arrived`: when the message that brought the change did (performance.now).
 export async function viewArrived(arrived = performance.now()) {
   if (tab !== source) { forgetRows(); source = tab; }
@@ -27,6 +29,6 @@ export async function viewArrived(arrived = performance.now()) {
   await refresh();
   drawnAfter(arrived);
   const { task } = hashed();
-  if (!openPending() && !openId && task && (byId[task] || task === NEW) && !moving.started) { moving.started = true; route(); }
+  if (!openPending() && !openId && task && !followed) { followed = true; route(); }
 }
 boot().catch((e) => { $("#link").className = "down"; $("#link").title = `this tab could not start: ${e}`; fail("starting this tab", e); });

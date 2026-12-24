@@ -491,7 +491,10 @@ export async function boot() {
   wasm = instance.instance.exports;
   measuresWasm(() => wasm.memory.buffer.byteLength);
   let id = sessionStorage.getItem("replica");
-  if (!id || !(await hold(id))) { do id = mintReplica(); while (!(await hold(id))); }
+  // One with no record here has never spoken, or another tab took it for
+  // closed and sent what it had (`adoptOrphans`): the brain would skip what
+  // it says next as heard before.
+  if (!id || !(await hold(id)) || !(await replicasHeld()).includes(id)) { do id = mintReplica(); while (!(await hold(id))); }
   sessionStorage.setItem("replica", id);
   tab = await Replica.open(id, viewArrived, liveness, rows);
   // Where builds before 22 Dec 2026 kept the rows, as one string at each
