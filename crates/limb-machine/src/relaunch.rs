@@ -201,18 +201,27 @@ impl Running {
 
     /// `build`'s brain with `args`, or with this one's flags: a path under
     /// this build's directory or the `build` link names `build`'s. It
-    /// keeps this brain's database.
+    /// keeps this brain's database, and names the login's where it is
+    /// ([`Login::file`]), for a build that only looks where it is told.
     fn command(&self, args: Option<&[String]>, build: &Path) -> Result<Vec<String>, String> {
         let args = args.unwrap_or(self.argv.get(1..).unwrap_or_default());
         let link = self.data().join("build");
         let new = build.to_string_lossy();
-        let argv: Vec<String> = std::iter::once(build.join("bin/harness-brain"))
+        let mut argv: Vec<String> = std::iter::once(build.join("bin/harness-brain"))
             .map(|exe| exe.to_string_lossy().into_owned())
             .chain(args.iter().map(|a| {
                 let a = rebase(a, &link.to_string_lossy(), &new);
                 rebase(&a, &self.build.to_string_lossy(), &new)
             }))
             .collect();
+        if let Some(at) = argv.iter().position(|a| a == "--login")
+            && let Some(login) = argv.get_mut(at + 1)
+        {
+            let file = Login::at(PathBuf::from(&*login)).file();
+            *login = (file.map_err(|e| e.to_string())?)
+                .to_string_lossy()
+                .into_owned();
+        }
         match flag(&argv, "--db") {
             Some(db) if Path::new(db) == self.db => Ok(argv),
             db => Err(format!(
@@ -380,9 +389,12 @@ fn prepare(
     asked: &Asked,
     say: &dyn Fn(&str),
 ) -> Result<(File, Running, Vec<String>, String), String> {
-    let old = Running::of(unit)?;
+    let mut old = Running::of(unit)?;
     let lock = lock(&old.data().join("relaunch.lock"))?
         .ok_or_else(|| format!("a relaunch of {unit} is under way; wait for it to end"))?;
+    if let Err(why) = separate(&mut old, say) {
+        say(&format!("moving the login out of {unit}'s database: {why}"));
+    }
     let build = target(&old, &asked.target, say)?;
     let next = old.command(asked.args.as_deref(), &build)?;
     let commit = name(&build);
@@ -420,6 +432,26 @@ fn prepare(
         }
     };
     Ok((lock, old, next, one_way))
+}
+
+/// Move the login out of `old`'s database, if it is told to keep it there
+/// ([`Login::separate`]), so that nothing that reads or copies the records
+/// comes upon it, and name its new place on the unit's command line. Only the
+/// running build's own relaunch may: a build that doesn't follow the move
+/// would be signed out.
+fn separate(old: &mut Running, say: &dyn Fn(&str)) -> Result<(), String> {
+    let ours = std::env::current_exe().is_ok_and(|exe| exe.starts_with(&old.build));
+    if !ours || flag(&old.argv, "--login").map(Path::new) != Some(&old.db) {
+        return Ok(());
+    }
+    let done = Login::at(old.db.clone()).separate();
+    let argv = old.command(None, &old.build)?;
+    if argv != old.argv {
+        old.argv = argv;
+        unit_file(&old.unit, &old.argv).and_then(|()| reread(&old.unit))?;
+        say("the login has a database of its own now, login.sqlite");
+    }
+    done.map_err(|e| e.to_string())
 }
 
 /// A state a build folded, in its file beside the database.

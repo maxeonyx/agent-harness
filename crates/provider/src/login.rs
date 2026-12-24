@@ -11,12 +11,17 @@
 //! never touched.
 //!
 //! **Internal state.** The tokens are a row of the `login` table in a
-//! database. Every brain on the machine uses the machine's
-//! ([`Login::shared`]), a database of its own beside the brains, unless told
-//! another (`--login DB`), so Max signs in once whatever the brains are
-//! called. A database that is not there is signed out; only a sign-in makes
-//! it. In a brain's database, the table is not one of the store's: a build
-//! that does not know it leaves it alone.
+//! database of its own, which only its user can read. Every brain on the
+//! machine uses the machine's ([`Login::shared`]), unless told another
+//! (`--login DB`), so Max signs in once whatever the brains are called. A
+//! database that is not there is signed out; only a sign-in makes it.
+//!
+//! Never with a brain's records: agents read, copy and dump those, and what
+//! a command prints is kept for good. Told to use a brain's database, a brain
+//! signs in to `login.sqlite` beside it. Tokens an older build left with the
+//! records are used where they are, until the unit's next relaunch moves them
+//! out ([`Login::separate`]). Both rules are [`Login::file`]'s, so a running
+//! brain follows the move.
 //!
 //! **Kept fresh.** An access token lasts about 8 hours; it is refreshed
 //! from a random point 1 to 2 hours before it expires, so the brains that
@@ -45,7 +50,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harness_runtime::Cancel;
@@ -89,7 +94,7 @@ CREATE TABLE IF NOT EXISTS login (
 INSERT OR IGNORE INTO login (one) VALUES (1);
 ";
 
-/// The harness's own claude.ai login, in a brain's database.
+/// The harness's own claude.ai login.
 #[derive(Clone, Debug)]
 pub struct Login {
     db: PathBuf,
@@ -142,9 +147,88 @@ impl Login {
         Ok(Login::at(data.join("agent-harness/login.sqlite")))
     }
 
-    /// The login kept in the database at `db`.
+    /// The login kept in the database at `db`, or beside it ([`Login::file`]).
     pub fn at(db: PathBuf) -> Login {
         Login { db }
+    }
+
+    /// The database that holds the login: the one named, unless that is a
+    /// brain's and has no tokens, then `login.sqlite` beside it.
+    pub fn file(&self) -> Result<PathBuf, LoginError> {
+        if there(&self.db)? {
+            let db = connect(&self.db)?;
+            if table(&db, "record")? && self.read(&db)?.is_none() {
+                return Ok(self.apart());
+            }
+        }
+        Ok(self.db.clone())
+    }
+
+    fn apart(&self) -> PathBuf {
+        self.db.with_file_name("login.sqlite")
+    }
+
+    /// Move the login out of the database named, a brain's, to `login.sqlite`
+    /// beside it, leaving none of its bytes behind. Every process that reads
+    /// the login by [`Login::file`] follows; one of a build without it would
+    /// be signed out.
+    ///
+    /// A refresh writes its tokens where it claimed them, so none may be
+    /// under way: the claim is looked at under the lock that a refresh takes
+    /// to make one, and the lock is held until the old copy is gone. A crash
+    /// before that leaves the old copy the one in use, and this copies it
+    /// again when next called.
+    pub fn separate(&self) -> Result<(), LoginError> {
+        let mut db = connect(&self.db)?;
+        db.pragma_update(None, "secure_delete", true)
+            .map_err(failed)?;
+        let tx = immediate(&mut db)?;
+        if self.read(&tx)?.is_some() {
+            let claimed: i64 = tx
+                .query_row("SELECT claimed_until FROM login", [], |row| row.get(0))
+                .map_err(failed)?;
+            if claimed != 0 {
+                return Err(LoginError::Failed(
+                    "it stays there for now, since a refresh has claimed it".into(),
+                ));
+            }
+            let apart = Login::at(self.apart());
+            let to = connect(&apart.db)?;
+            apart.private()?;
+            to.execute_batch(TABLE).map_err(failed)?;
+            to.execute("ATTACH ? AS brain", [self.db.to_string_lossy()])
+                .map_err(failed)?;
+            to.execute(
+                "INSERT OR REPLACE INTO main.login \
+                 (one, access, refresh, expires_at, refresh_at, claimed_until) \
+                 SELECT one, access, refresh, expires_at, refresh_at, claimed_until \
+                 FROM brain.login",
+                [],
+            )
+            .map_err(failed)?;
+        }
+        tx.execute_batch("DROP TABLE IF EXISTS login")
+            .map_err(failed)?;
+        tx.commit().map_err(failed)?;
+        // The log keeps the pages as they were until it is cut. A cut waits
+        // for the log's readers with the write lock held, so each try is
+        // short, for the brain's commits.
+        db.busy_timeout(Duration::from_millis(500))
+            .map_err(failed)?;
+        for _ in 0..30 {
+            let busy: bool = db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .map_err(failed)?;
+            if !busy {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        Err(LoginError::Failed(format!(
+            "it has moved, but {}'s log was in use for a minute, so it was not cut and may \
+             hold a copy until it is written over",
+            self.db.display()
+        )))
     }
 
     /// Whether there are tokens: the harness is signed in, though the
@@ -160,6 +244,10 @@ impl Login {
     /// The current access token, refreshed first if it is due, or why there
     /// is none.
     pub fn token(&self) -> Result<Token, LoginError> {
+        self.following(|| self.current())
+    }
+
+    fn current(&self) -> Result<Token, LoginError> {
         let tokens = self.read(&self.open()?)?.ok_or(LoginError::SignedOut)?;
         if now_ms() < tokens.refresh_at {
             return Ok(Token(tokens.access));
@@ -174,7 +262,17 @@ impl Login {
     /// A fresh token after `stale` was refused with 401: the row's, if
     /// another request has refreshed it since, else a new one.
     pub fn refused(&self, stale: &Token) -> Result<Token, LoginError> {
-        self.refresh(Some(stale))
+        self.following(|| self.refresh(Some(stale)))
+    }
+
+    /// What `ask` gives, asked again if it found no tokens because
+    /// [`Login::separate`] had just moved them.
+    fn following<T>(&self, ask: impl Fn() -> Result<T, LoginError>) -> Result<T, LoginError> {
+        let file = self.file()?;
+        match ask() {
+            Err(LoginError::SignedOut) if self.file()? != file => ask(),
+            result => result,
+        }
     }
 
     /// Sign out after even the token [`Login::refused`] gave was refused,
@@ -375,14 +473,15 @@ impl Login {
     /// Make the database, and the journal beside it, readable by its owner
     /// alone, before it holds tokens.
     fn private(&self) -> Result<(), LoginError> {
+        let file = self.file()?;
         for suffix in ["", "-wal", "-shm"] {
-            let mut path = self.db.clone().into_os_string();
+            let mut path = file.clone().into_os_string();
             path.push(suffix);
             match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     return Err(LoginError::Failed(format!(
                         "cannot make {} private: {e}",
-                        self.db.display()
+                        file.display()
                     )));
                 }
                 _ => {}
@@ -395,20 +494,18 @@ impl Login {
     /// none: nothing was ever signed in there. Only [`Login::create`] makes
     /// one.
     fn open(&self) -> Result<Connection, LoginError> {
-        match self.db.try_exists() {
-            Ok(true) => self.connect(),
-            Ok(false) => Err(LoginError::SignedOut),
-            Err(e) => Err(LoginError::Failed(format!(
-                "cannot tell whether the login's database {} is there: {e}",
-                self.db.display()
-            ))),
+        let file = self.file()?;
+        match there(&file)? {
+            true => connect(&file),
+            false => Err(LoginError::SignedOut),
         }
     }
 
     /// The login's database, made with its directory if there is none, for
     /// a sign-in.
     fn create(&self) -> Result<Connection, LoginError> {
-        if let Some(dir) = self.db.parent() {
+        let file = self.file()?;
+        if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| {
                 LoginError::Failed(format!(
                     "cannot make {} for the login's database: {e}",
@@ -416,31 +513,13 @@ impl Login {
                 ))
             })?;
         }
-        self.connect()
-    }
-
-    fn connect(&self) -> Result<Connection, LoginError> {
-        let db = Connection::open(&self.db).map_err(|e| {
-            LoginError::Failed(format!(
-                "the login's database {} does not open: {e}",
-                self.db.display()
-            ))
-        })?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(failed)?;
-        Ok(db)
+        connect(&file)
     }
 
     /// The tokens, if there are any. Only reads, so it is cheap to ask
     /// often: a database never signed in has no table.
     fn read(&self, db: &Connection) -> Result<Option<Tokens>, LoginError> {
-        let table: bool = db
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'login')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(failed)?;
-        if !table {
+        if !table(db, "login")? {
             return Ok(None);
         }
         db.query_row(
@@ -458,6 +537,36 @@ impl Login {
         .optional()
         .map_err(failed)
     }
+}
+
+fn there(file: &Path) -> Result<bool, LoginError> {
+    file.try_exists().map_err(|e| {
+        LoginError::Failed(format!(
+            "cannot tell whether the login's database {} is there: {e}",
+            file.display()
+        ))
+    })
+}
+
+fn connect(file: &Path) -> Result<Connection, LoginError> {
+    let db = Connection::open(file).map_err(|e| {
+        LoginError::Failed(format!(
+            "the login's database {} does not open: {e}",
+            file.display()
+        ))
+    })?;
+    db.busy_timeout(Duration::from_secs(5)).map_err(failed)?;
+    Ok(db)
+}
+
+/// Whether `db` has the table `name`.
+fn table(db: &Connection, name: &str) -> Result<bool, LoginError> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?)",
+        [name],
+        |row| row.get(0),
+    )
+    .map_err(failed)
 }
 
 /// Put `tokens` in the row.

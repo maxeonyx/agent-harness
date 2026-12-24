@@ -266,7 +266,8 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
   --port PORT      where the face is served, over plain HTTP on 127.0.0.1
   --login DB       the database whose claude.ai login to use: the machine's
                    ($XDG_DATA_HOME/agent-harness/login.sqlite) unless named,
-                   so one sign-in serves every brain on it. None there is
+                   so one sign-in serves every brain on it. Named a brain's
+                   own, it is login.sqlite beside that. None there is
                    signed out: work on a real model waits for a sign-in,
                    on the page or with harness-api (crates/provider)
   --roles DIR      the role files the brain reads; a new database needs it,

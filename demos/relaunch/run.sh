@@ -98,14 +98,14 @@ relaunch() {
 
 base=$(git rev-parse --short=12 HEAD)
 step "serve $base, with a live chat"
-dev/serve "$name" "$port" --model scripted --login "$data/brain.sqlite"
+dev/serve "$name" "$port" --model scripted --login "$data/login.sqlite"
 "$data/build/bin/act" "$port" chat chat "$work/ws" "say Hello."
 while sleep 0.2; do
     curl -s -o /dev/null -m 5 -w '%{http_code} %{time_total}s\n' "http://127.0.0.1:$port/" || true
 done >"$work/requests" &
 asking=$!
 
-flags=(-- --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" --login "$data/brain.sqlite" --model scripted)
+flags=(-- --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" --login "$data/login.sqlite" --model scripted)
 
 step "1. a commit off main, then a flag no build knows"
 off=$(variant "$base" "demo: off main")
