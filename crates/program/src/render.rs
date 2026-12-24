@@ -1431,7 +1431,7 @@ fn stopped(state: &State, values: Values, call: CallId, outcome: &Outcome) -> St
         }
         _ => (
             serde_json::to_vec(&outcome_content(values, outcome).0).ok(),
-            "had ended by itself".to_owned(),
+            "has ended".to_owned(),
         ),
     };
     let blocks: Vec<Value> = (blocks.as_deref())

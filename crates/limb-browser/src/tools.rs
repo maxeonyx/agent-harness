@@ -227,7 +227,12 @@ pub fn key(name: &str) -> Option<(String, String, u32, Option<String>)> {
         " " | "Space" => Some((" ".into(), "Space".into(), 32, Some(" ".into()))),
         one if one.chars().count() == 1 => {
             let c = one.chars().next()?;
-            let code = c.to_ascii_uppercase() as u32;
+            // Only a letter's or a digit's key is numbered as its character:
+            // `.` is numbered as Delete, and types as its text with none.
+            let code = match c.is_ascii_alphanumeric() {
+                true => c.to_ascii_uppercase() as u32,
+                false => 0,
+            };
             Some((one.into(), String::new(), code, Some(one.into())))
         }
         _ => None,

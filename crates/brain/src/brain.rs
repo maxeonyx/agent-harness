@@ -2188,11 +2188,17 @@ you as a message when it settles. {finish}"
         let Some((model, completed)) = waited else {
             return self.fail_call(id, "The harness lost what this wait was on.");
         };
+        // What it gives the results of, it has seen as they did.
+        let (landed, _) = self.state().waited(id).unwrap_or_default();
+        let observes = (landed.iter())
+            .filter_map(|landed| self.state().call(*landed)?.outcome()?.seen())
+            .flat_map(|output| output.observes.clone())
+            .collect();
         let output = Output {
             model: model.id(),
             full: None,
             value: None,
-            observes: Vec::new(),
+            observes,
         };
         let outcome = match completed {
             true => Outcome::Completed(output),

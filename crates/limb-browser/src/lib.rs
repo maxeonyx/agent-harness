@@ -65,7 +65,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -207,6 +207,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         context: Mutex::new((carried.context).map(|id| Context { id, held: None })),
         events,
         targets: Mutex::default(),
+        listed: AtomicBool::default(),
         sessions: Mutex::default(),
         loads: Mutex::default(),
         worlds: Mutex::default(),
@@ -310,6 +311,10 @@ struct Inner {
     events: Sender<(u64, cdp::Event)>,
     /// Every page the browser has, by target id.
     targets: Mutex<HashMap<String, Target>>,
+    /// Whether `targets` is all of them, as it is while there is a
+    /// connection: with none, a tab that isn't there may still be open.
+    /// Changed with `targets` locked.
+    listed: AtomicBool,
     /// The session each attached page's commands go to, by target id.
     sessions: Mutex<HashMap<String, String>>,
     /// Each session's count of loads, to wait for the next one.
@@ -322,8 +327,8 @@ struct Inner {
     /// What each tab's page asked that was dismissed as the set moved onto
     /// this build, for the next call there to say, by target id.
     told: Mutex<HashMap<String, Vec<String>>>,
-    /// Whose turn it is in each tab, by the name it is called by: a call has
-    /// it to itself while it acts.
+    /// Whose turn it is in each tab, by target id: a call has it to itself
+    /// while it acts.
     turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The tabs running `tab` calls hold, by call.
     held: Mutex<HashMap<CallId, Held>>,
@@ -346,8 +351,10 @@ struct Held {
     /// The task whose call opened it.
     task: TaskId,
     owner: Option<Owner>,
-    /// Its target, once open at its URL.
+    /// Its target, once the browser has it.
     target: Option<String>,
+    /// Still loading its URL, so no call uses it yet.
+    opening: bool,
     /// Given up to Max's Edge ([`harness_edge::RELEASE`]), so the keeper
     /// never closes it.
     released: bool,
@@ -459,15 +466,17 @@ impl ToolSet for Browser {
             task: tab.task,
             owner: running.owner,
             target: Some(tab.target.clone()),
+            opening: false,
             released: tab.released,
             lost: tab.lost,
         };
+        lock(&inner.held).insert(running.id, held);
         let seen = Target {
             url: tab.url,
             title: String::new(),
             opener: None,
         };
-        let ran = inner.hold(running, held, tab.target, seen, report);
+        let ran = inner.hold(running, tab.target, seen, report);
         inner.ended(running.id, ran)
     }
 
@@ -594,7 +603,7 @@ impl Inner {
                 cdp::Cdp::keeper(destination.as_deref(), &hello, events)?.0
             }
         });
-        lock(&self.targets).clear();
+        self.unlist();
         lock(&self.sessions).clear();
         lock(&self.seen).clear();
         let targets = connection.call(None, "Target.getTargets", json!({}), COMMAND)?;
@@ -621,9 +630,38 @@ impl Inner {
                 ));
             }
         }
+        self.listed.store(true, Ordering::SeqCst);
         drop((targets, held));
         *cdp = Some((number, connection.clone()));
+        // What the watched tabs did with no connection to see it.
+        let watched: Vec<_> = lock(&self.watched).keys().cloned().collect();
+        self.tell(watched.iter().filter_map(|key| self.target_of(key)));
         Ok(connection)
+    }
+
+    /// Forget the browser's tabs, whose connection is gone.
+    fn unlist(&self) {
+        let mut targets = lock(&self.targets);
+        self.listed.store(false, Ordering::SeqCst);
+        targets.clear();
+    }
+
+    /// Say what is new of each of `targets` that is watched.
+    fn tell<'t>(&self, targets: impl Iterator<Item = &'t str>) {
+        let mut changes = Vec::new();
+        for target in targets {
+            let mut watched = lock(&self.watched);
+            if let Some(known) = watched.get_mut(&self.key(target))
+                && let Some(version) = self.version_of(target)
+                && version != *known
+            {
+                *known = version;
+                changes.push((target.to_owned(), version));
+            }
+        }
+        if !changes.is_empty() {
+            self.voice.say(self.changes(changes));
+        }
     }
 
     /// Give the tab a call holds up to Max, in his own Edge: the keeper
@@ -639,17 +677,18 @@ impl Inner {
                 return;
             };
             let released = this.connect().and_then(|cdp| {
-                cdp.call(
-                    None,
-                    harness_edge::RELEASE,
-                    json!({ "targetId": target }),
-                    COMMAND,
-                )
+                let params = json!({ "targetId": target });
+                cdp.call(None, harness_edge::RELEASE, params, COMMAND)?;
+                Ok(cdp)
             });
             match released {
-                Ok(_) => {
+                Ok(cdp) => {
                     if let Some(held) = lock(&this.held).get_mut(&call) {
                         held.released = true;
+                    }
+                    for (_, session) in this.kin(&target) {
+                        in_view(&cdp, &session, false)
+                            .unwrap_or_else(|e| errln!("a tab given up to Max: {e}"));
                     }
                 }
                 Err(e) => errln!("cannot give the tab {target} up to Max: {e}"),
@@ -690,6 +729,7 @@ impl Inner {
                 lock(&self.targets).remove(id);
                 lock(&self.sessions).remove(id);
                 lock(&self.told).remove(id);
+                lock(&self.turns).remove(id);
                 Some(id.to_string())
             }
             "Target.detachedFromTarget" => {
@@ -763,25 +803,14 @@ impl Inner {
                         event.params["why"].as_str().unwrap_or("no reason given")
                     );
                     *cdp = None;
-                    lock(&self.targets).clear();
+                    self.unlist();
                     lock(&self.sessions).clear();
                 }
                 None
             }
             _ => None,
         };
-        if let Some(target) = changed {
-            let key = self.key(&target);
-            let mut watched = lock(&self.watched);
-            if let Some(known) = watched.get_mut(&key) {
-                let version = self.version_of(&target);
-                if version != *known {
-                    *known = version;
-                    drop(watched);
-                    self.voice.say(self.changes(vec![(target, version)]));
-                }
-            }
-        }
+        self.tell(changed.as_deref().into_iter());
     }
 
     /// A page opened a dialog. While a call uses its tab, or one whose page
@@ -1001,18 +1030,25 @@ impl Inner {
         batch
     }
 
-    fn version_of(&self, target: &str) -> Version {
-        match lock(&self.targets).get(target) {
-            Some(t) => Version::Is(Digest::of(t.url.as_bytes())),
-            None => Version::Gone,
+    /// A tab's version, or `None` where that can't be known, with no
+    /// connection to the browser.
+    fn version_of(&self, target: &str) -> Option<Version> {
+        let targets = lock(&self.targets);
+        match targets.get(target) {
+            Some(t) => Some(Version::Is(Digest::of(t.url.as_bytes()))),
+            None => self.listed.load(Ordering::SeqCst).then_some(Version::Gone),
         }
     }
 
-    fn observe(&self, target: &str) -> Observation {
-        Observation {
-            resource: self.key(target),
-            version: self.version_of(target),
-        }
+    fn observe<'t>(&self, targets: impl IntoIterator<Item = &'t String>) -> Vec<Observation> {
+        (targets.into_iter())
+            .filter_map(|target| {
+                Some(Observation {
+                    resource: self.key(target),
+                    version: self.version_of(target)?,
+                })
+            })
+            .collect()
     }
 
     fn watch(&self, known: &[Observation]) {
@@ -1026,7 +1062,7 @@ impl Inner {
             if watched.contains_key(&o.resource) {
                 continue;
             }
-            let version = self.version_of(target);
+            let version = self.version_of(target).unwrap_or(o.version);
             watched.insert(o.resource.clone(), version);
             if known
                 .iter()
@@ -1092,7 +1128,7 @@ impl Inner {
                             model: report.value(content.to_string().into_bytes()),
                             full: None,
                             value: None,
-                            observes: touched.iter().map(|t| self.observe(t)).collect(),
+                            observes: self.observe(touched.iter()),
                         })
                     }
                     Err(e) => report.failed(&e),
@@ -1101,7 +1137,7 @@ impl Inner {
             tool => {
                 let program = matches!(call.caller, Caller::Program { .. });
                 let gave = self.act(who, tool, &input, cancel, &mut touched);
-                let observes = touched.iter().map(|t| self.observe(t)).collect();
+                let observes = self.observe(touched.iter());
                 return Ran::Settled(match gave {
                     Err(Said(why)) => report.failed(&why),
                     // A program has the value; its agent is told what happened.
@@ -1123,7 +1159,7 @@ impl Inner {
                 });
             }
         };
-        let observes = touched.iter().map(|t| self.observe(t)).collect();
+        let observes = self.observe(touched.iter());
         match done {
             Ok(text) => report.completed(&text, observes),
             Err(e) => report.failed(&e),
@@ -1152,11 +1188,12 @@ impl Inner {
             task,
             owner,
             target: None,
+            opening: true,
             released: false,
             lost: None,
         };
         lock(&self.held).insert(id, opening);
-        let target = match self.open_at(url, running.cancel) {
+        let target = match self.open_at(id, url, running.cancel) {
             Ok(target) => target,
             Err(e) => return report.failed(&format!("cannot open a tab: {e}")).into(),
         };
@@ -1165,16 +1202,15 @@ impl Inner {
             title: String::new(),
             opener: None,
         };
-        // Its owner may have changed while it opened.
-        let Some(mut held) = lock(&self.held).get(&id).cloned() else {
-            return report.failed("the tab was let go while it opened").into();
-        };
-        held.target = Some(target.clone());
-        self.hold(running, held, target, seen, report)
+        if let Some(held) = lock(&self.held).get_mut(&id) {
+            held.opening = false;
+        }
+        self.hold(running, target, seen, report)
     }
 
-    /// A new tab, once it has loaded `url`; closed again if it can't.
-    fn open_at(&self, url: &str, cancel: &Cancel) -> Result<String, String> {
+    /// A new tab for `call` to hold, once it has loaded `url`; closed again
+    /// if it can't.
+    fn open_at(&self, call: CallId, url: &str, cancel: &Cancel) -> Result<String, String> {
         let cdp = self.connect()?;
         let mut blank = json!({ "url": "about:blank" });
         if let Some(context) = &*lock(&self.context) {
@@ -1185,6 +1221,9 @@ impl Inner {
             .as_str()
             .ok_or("the browser named no tab")?
             .to_owned();
+        if let Some(held) = lock(&self.held).get_mut(&call) {
+            held.target = Some(target.clone());
+        }
         lock(&self.targets).entry(target.clone()).or_insert(Target {
             url: url.into(),
             title: String::new(),
@@ -1207,29 +1246,26 @@ impl Inner {
     fn hold(
         &self,
         running: &Running<'_>,
-        held: Held,
         target: String,
         mut seen: Target,
         report: &mut Report,
     ) -> Ran {
         let (id, cancel) = (running.id, running.cancel);
-        let name = held.name.clone();
-        let task = held.task;
-        lock(&self.held).insert(id, held);
-        // When the connection closes it is made again (at most every 2s,
-        // three tries), to see whether the tab is still there: at once for
-        // a tab that moved, whose connection was closed by the move.
-        let mut tried = Instant::now()
-            .checked_sub(Duration::from_secs(2))
-            .unwrap_or_else(Instant::now);
-        let mut failed = 0;
+        // When the connection closes it is made again, to see whether the tab
+        // is still there: at once for a tab that moved, whose connection was
+        // closed by the move, then less and less often for as long as the
+        // tab may be there.
+        let mut away: Option<Instant> = None;
+        let mut again = Instant::now();
         let outcome = loop {
-            let held = lock(&self.held).get(&id).cloned();
-            let released = held.as_ref().is_some_and(|h| h.released);
+            let Some(held) = lock(&self.held).get(&id).cloned() else {
+                break report.failed("no call holds the tab");
+            };
+            let name = &held.name;
             // Stopping the call is how a tab is closed or let go: its
             // plain end, not an interruption.
             if cancel.is_requested() {
-                if released {
+                if held.released {
                     let text = format!(
                         "Let go of the tab `{name}`, at {}: it stays open in Max's Edge.",
                         seen.url
@@ -1240,15 +1276,20 @@ impl Inner {
                     let params = json!({ "targetId": target });
                     cdp.call(None, "Target.closeTarget", params, COMMAND)
                 });
+                // Its owner knows from this that it is closed.
+                let gone = vec![Observation {
+                    resource: self.key(&target),
+                    version: Version::Gone,
+                }];
                 break match closed {
                     Ok(_) => {
                         let text = format!("Closed the tab `{name}`, at {}.", seen.url);
-                        report.completed(&text, Vec::new())
+                        report.completed(&text, gone)
                     }
                     // Closed already, by Max or with its window.
-                    Err(_) if !lock(&self.targets).contains_key(&target) => {
+                    Err(_) if self.version_of(&target) == Some(Version::Gone) => {
                         let text = format!("The tab `{name}` was closed, at {}.", seen.url);
-                        report.completed(&text, Vec::new())
+                        report.completed(&text, gone)
                     }
                     Err(e) => report.failed(&format!(
                         "Could not close the tab `{name}`, at {}: {e}",
@@ -1257,13 +1298,11 @@ impl Inner {
                 };
             }
             // Moving onto another build: the browser keeps the tab.
-            if running.moving.is_requested()
-                && let Some(held) = &held
-            {
+            if running.moving.is_requested() {
                 let tab = CarriedTab {
                     target: target.clone(),
                     name: name.clone(),
-                    task,
+                    task: held.task,
                     released: held.released,
                     lost: held.lost.clone(),
                     url: seen.url.clone(),
@@ -1286,28 +1325,38 @@ impl Inner {
                     Err(e) => errln!("the tab `{name}` cannot move: {e}"),
                 }
             }
-            if let Some(lost) = held.and_then(|h| h.lost) {
-                break report.failed(&lost);
+            if let Some(lost) = &held.lost {
+                break report.failed(lost);
             }
-            let connected = lock(&self.cdp).is_some();
             let now = lock(&self.targets).get(&target).cloned();
             match now {
                 Some(now) => seen = now,
-                None if connected => {
+                None if self.version_of(&target) == Some(Version::Gone) => {
                     let text = format!("The tab `{name}` was closed, at {}.", seen.url);
                     break report.completed(&text, Vec::new());
                 }
-                None if tried.elapsed() >= Duration::from_secs(2) => {
-                    tried = Instant::now();
-                    if let Err(e) = self.connect() {
-                        failed += 1;
-                        if failed == 3 {
-                            let text =
-                                format!("The browser went away with the tab `{name}` in it: {e}");
-                            break report.failed(&text);
+                None if Instant::now() >= again => match self.connect() {
+                    Ok(_) => away = None,
+                    Err(e) => {
+                        let away = away.get_or_insert_with(Instant::now).elapsed();
+                        // The keeper of Max's Edge keeps its tabs that long.
+                        let keeper = matches!(*lock(&self.reach), Reach::Keeper { .. });
+                        if keeper && away >= harness_edge::RECLAIM {
+                            break report.failed(&format!(
+                                "Max's Edge could not be reached for {} minutes, after which \
+                                 its keeper closes the tab `{name}`: {e}",
+                                away.as_secs() / 60
+                            ));
                         }
+                        if !keeper && away >= Duration::from_secs(4) {
+                            break report.failed(&format!(
+                                "The browser went away with the tab `{name}` in it: {e}"
+                            ));
+                        }
+                        again = Instant::now()
+                            + (away / 4).clamp(Duration::from_secs(2), Duration::from_secs(30));
                     }
-                }
+                },
                 None => {}
             }
             thread::sleep(Duration::from_millis(200));
@@ -1319,7 +1368,6 @@ impl Inner {
     fn tabs(&self, who: Who) -> Vec<(String, String, &'static str)> {
         let held = lock(&self.held);
         let targets = lock(&self.targets);
-        let holder = |target: &String| held.values().find(|h| h.target.as_ref() == Some(target));
         // `None` for a tab `who` may not use. A task may still use a tab it
         // opened and passed on: its own calls after the `pass` in one
         // response run after it.
@@ -1331,28 +1379,18 @@ impl Inner {
             (Who::Task(_), Owner::Task(_)) => None,
         };
         let mut tabs = Vec::new();
-        for h in held.values() {
+        for h in held.values().filter(|h| !h.opening) {
             let Some(target) = &h.target else { continue };
             if let (true, Some(whose)) = (targets.contains_key(target), whose(h)) {
                 tabs.push((h.name.clone(), target.clone(), whose));
             }
         }
-        for (target, info) in targets.iter() {
-            if holder(target).is_some() {
+        for target in targets.keys() {
+            let by = holder(&held, &targets, target);
+            if by.is_some_and(|h| h.target.as_ref() == Some(target)) {
                 continue;
             }
-            // A popup is whoever's tab opened it, through popups it opened;
-            // a tab no held tab opened is Max's.
-            let mut opener = info.opener.as_ref();
-            let mut by = None;
-            for _ in 0..targets.len() {
-                let Some(o) = opener else { break };
-                by = holder(o);
-                if by.is_some() {
-                    break;
-                }
-                opener = targets.get(o).and_then(|t| t.opener.as_ref());
-            }
+            // A tab no held tab opened is Max's.
             let Some(whose) = by.map_or(Some("Max's"), whose) else {
                 continue;
             };
@@ -1374,7 +1412,7 @@ impl Inner {
         let asked = Instant::now();
         let tabs = loop {
             let tabs = self.tabs(who);
-            let opening = (lock(&self.held).values()).any(|h| is(&h.name) && h.target.is_none());
+            let opening = (lock(&self.held).values()).any(|h| is(&h.name) && h.opening);
             let within = if opening { COMMAND } else { STARTS };
             if tabs.iter().any(|t| is(&t.0) || t.1.starts_with(name)) || asked.elapsed() > within {
                 break tabs;
@@ -1417,6 +1455,14 @@ impl Inner {
             .ok_or("the browser gave no session")?
             .to_string();
         cdp.call(Some(&session), "Page.enable", json!({}), COMMAND)?;
+        // One behind another in its window would draw nothing and take
+        // seconds over each click. Max's own must know when he is looking:
+        // a chat marks what he has read by it.
+        let agents = holder(&lock(&self.held), &lock(&self.targets), target)
+            .is_some_and(|h| h.owner != Some(Owner::Max));
+        if agents {
+            in_view(cdp, &session, true)?;
+        }
         lock(&self.sessions).insert(target.into(), session.clone());
         Ok(session)
     }
@@ -1601,11 +1647,10 @@ impl Inner {
         }
     }
 
-    /// Whose turn it is in the tab `name`.
-    fn turn(&self, name: &str) -> Arc<Mutex<()>> {
-        (lock(&self.turns).entry(canonical(name)))
-            .or_default()
-            .clone()
+    /// Whose turn it is in the tab `name` that `who` may use.
+    fn turn(&self, who: Who, name: &str) -> Result<Arc<Mutex<()>>, String> {
+        let target = self.find(who, name)?;
+        Ok(lock(&self.turns).entry(target).or_default().clone())
     }
 
     /// The tabs `who` may use, by target.
@@ -1621,7 +1666,7 @@ impl Inner {
         touched: &mut Vec<String>,
     ) -> Result<(String, String), String> {
         let name = input["tab"].as_str().unwrap_or_default();
-        let turn = self.turn(name);
+        let turn = self.turn(who, name)?;
         let _turn = lock(&turn);
         let target = self.find(who, name)?;
         touched.push(target.clone());
@@ -1671,7 +1716,7 @@ impl Inner {
             return Ok(self.listed(who));
         }
         let name = need("tab")?;
-        let turn = self.turn(name);
+        let turn = self.turn(who, name)?;
         let _turn = lock(&turn);
         match tool {
             LOOK => {
@@ -1969,6 +2014,32 @@ impl Inner {
             thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// Have `session`'s page behave as one in front in a window that has focus,
+/// wherever it is, or stop.
+fn in_view(cdp: &cdp::Cdp, session: &str, enabled: bool) -> Result<(), String> {
+    let method = "Emulation.setFocusEmulationEnabled";
+    let params = json!({ "enabled": enabled });
+    cdp.call(Some(session), method, params, COMMAND).map(drop)
+}
+
+/// The tab an agent holds that `target` is, or, for a popup, that opened it,
+/// through any popups between.
+fn holder<'h>(
+    held: &'h HashMap<CallId, Held>,
+    targets: &HashMap<String, Target>,
+    target: &str,
+) -> Option<&'h Held> {
+    let mut at = target;
+    for _ in 0..=targets.len() {
+        let by = held.values().find(|h| h.target.as_deref() == Some(at));
+        if by.is_some() {
+            return by;
+        }
+        at = targets.get(at)?.opener.as_deref()?;
+    }
+    None
 }
 
 /// `error`, then what was `asked` in the tab.
