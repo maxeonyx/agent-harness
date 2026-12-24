@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A limb moves onto a new build in its own process while it works. A
-# brain runs build A of harness-limb (a copy of this clone's release
-# build, or of HARNESS_BUILD's); a scripted chat starts a background `bash` (`sleep 30; echo
+# brain runs build A of harness-limb (a copy of this clone's, or of
+# HARNESS_BUILD's); a scripted chat starts a background `bash` (`sleep 30; echo
 # finished`) and opens a headless tab. Then the brain is relaunched with
 # its limbs on build B, the same binary with one byte appended, so a
 # different build. The limb keeps its pid, its exe names B, its log says

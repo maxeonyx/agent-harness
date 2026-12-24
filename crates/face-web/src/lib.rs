@@ -538,13 +538,13 @@ impl<S: Source> Face<S> {
         rows
     }
 
-    /// The build the page's files make now: a hash of every one of them and
-    /// of the tab's wasm, read now from [`Wiring::page`] if it says where,
-    /// otherwise of the ones built in, hashed once.
+    /// The build the page's files make now: a hash of every one of them,
+    /// read now from [`Wiring::page`] if it says where, otherwise of the ones
+    /// built in, hashed once.
     fn build(&self) -> io::Result<String> {
         static BUILT_IN: OnceLock<String> = OnceLock::new();
         let Some(dir) = &self.wiring.page else {
-            return Ok(BUILT_IN.get_or_init(|| build(PAGE.iter().copied())).clone());
+            return Ok(BUILT_IN.get_or_init(|| hashed(PAGE)).clone());
         };
         let mut names = std::fs::read_dir(dir)?
             .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
@@ -555,7 +555,18 @@ impl<S: Source> Face<S> {
             .iter()
             .map(|n| Ok((n.as_str(), self.page_file(n)?)))
             .collect::<io::Result<Vec<_>>>()?;
-        Ok(build(files.iter().map(|(n, b)| (*n, &**b))))
+        Ok(hashed(files))
+    }
+
+    /// The tab's name under `/page/files/`, which changes with its bytes.
+    fn tab_name(&self) -> io::Result<String> {
+        static BUILT_IN: OnceLock<String> = OnceLock::new();
+        let name = |tab: &[u8]| format!("tab.{}.wasm", hashed(tab));
+        let tab = self.page_file(TAB)?;
+        Ok(match tab {
+            Cow::Borrowed(tab) => BUILT_IN.get_or_init(|| name(tab)).clone(),
+            Cow::Owned(tab) => name(&tab),
+        })
     }
 
     /// One of the page's files, by its name in `page/`: from disk, read now,
@@ -612,7 +623,7 @@ impl<S: Source> Face<S> {
                     .collect::<io::Result<String>>()?;
                 Ok(document
                     .replace("{build}", &build)
-                    .replace("{wasm}", tab_name()))
+                    .replace("{wasm}", &self.tab_name()?))
             }) {
                 Ok(document) => http::respond(
                     &mut stream,
@@ -718,7 +729,9 @@ impl<S: Source> Face<S> {
                         }
                     };
                     let file = match build {
-                        "files" if name == tab_name() => Ok(Cow::Borrowed(TAB)),
+                        "files" if self.tab_name().is_ok_and(|tab| name == tab) => {
+                            self.page_file(TAB)
+                        }
                         "files" if kind != JS => self.page_file(name),
                         _ if build == now => self.page_file(name),
                         _ => return http::not_found(&mut stream),
@@ -1655,12 +1668,12 @@ fn now() -> Timestamp {
     Timestamp(ms as i64)
 }
 
-/// The page's files, built in: every file in `page/`, by name, as
-/// `build.rs` lists them. A debug build has none. [`Wiring::page`] reads them from disk instead.
+/// The page's files, built in: every file in `page/` and the tab ([`TAB`]),
+/// by name, as `build.rs` lists them. A debug build has none. [`Wiring::page`] reads them from disk instead.
 const PAGE: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/page.rs"));
 /// The page's document and its style sheet, joined from these files in this
 /// order, with `{build}` in them the build they make and `{wasm}` the tab's
-/// name ([`tab_name`]). Its script is the
+/// name ([`Face::tab_name`]). Its script is the
 /// modules `page/*.js`, served at `/page/<build>/<name>`: `main.js` starts
 /// the page, and each module imports what it uses from the others, so a name
 /// lives in one module and says where.
@@ -1680,25 +1693,15 @@ const DOCUMENT: &[&str] = &[
 /// What a module is served as.
 const JS: &str = "text/javascript; charset=utf-8";
 
-/// The build a page's files make, by name, with the tab's wasm: 16 hex
-/// digits that change with any of them.
-fn build<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
-    hashed((files.collect::<Vec<_>>(), TAB))
-}
-
+/// 16 hex digits that change with `it`.
 fn hashed(it: impl Hash) -> String {
     let mut hasher = DefaultHasher::new();
     it.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
-/// The tab, as the page runs it.
-const TAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tab.wasm"));
-/// Its name under `/page/files/`, which changes with its bytes.
-fn tab_name() -> &'static str {
-    static NAME: OnceLock<String> = OnceLock::new();
-    NAME.get_or_init(|| format!("tab.{}.wasm", hashed(TAB)))
-}
+/// The tab (`harness-face-tab`), as the page runs it, among its files.
+const TAB: &str = "tab.wasm";
 /// The face's icon, for its web app manifest (`page/manifest.webmanifest`).
 const ICON: &[u8] = include_bytes!("icon.png");
 

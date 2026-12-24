@@ -2,7 +2,7 @@
 
 What the harness does, as scenarios you can watch. Run one your change touches: `demos/NAME/run.sh`, unless its row gives another command. What it checks, its options and its needs are in that script's top comment, or in the `README.md` beside it.
 
-- **Build.** A demo builds this clone, uncommitted work included, waiting for the machine's build lock. `HARNESS_BUILD=DIR` runs a stored build instead (`dev/build COMMIT` prints one's), except in `edge-keeper`, `fold-id`, `graph-upright`, `home`, `reboot` and `relaunch`, which choose their own.
+- **Build.** A demo builds this clone, uncommitted work included. `HARNESS_BUILD=DIR` runs a stored build instead (`dev/build COMMIT` prints one's), except in `edge-keeper`, `fold-id`, `graph-upright`, `home`, `reboot` and `relaunch`, which choose their own.
 - **Model.** The scripted one, or none, so it is free, unless the row says Sonnet, which is on Max's subscription. `MODEL=…` picks another in `brain`, `browser`, `browser-rows`, `cancel`, `edge-client`, `history` and `pages`.
 - **Afterwards.** Many leave their test brain up, under the demo's name, until `node dev/drive.mjs down --brain NAME`. In a harness agent's call it ends with the call: to look at it after, run `node dev/drive.mjs up --hold --brain NAME` in the background.
 - **As checks.** `dev/scenarios` runs those listed in `demos/scenarios`, as GitHub does on `main`; `dev/scenarios NAME` runs any that has a `run.sh`, or a script of its own name.

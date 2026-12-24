@@ -1,8 +1,9 @@
 //! In a release build, builds the tab (`harness-face-tab`) for `wasm32`, for the page to run,
-//! and builds the page (`page`), listing its files for the face to build in.
+//! and builds the page (`page`), listing its files and the tab for the face
+//! to build in.
 //!
-//! A debug build has neither: nothing serves one, and the two take longer
-//! than all the rest of a `cargo clippy` or `cargo check`.
+//! A debug build has neither: it serves them from disk (`dev/drive.mjs`), and
+//! the two take longer than all the rest of a `cargo clippy` or `cargo check`.
 //!
 //! The tab is a cargo of its own, into a target directory of its own under
 //! `OUT_DIR`, so it never waits on the lock of the build that runs this
@@ -16,10 +17,8 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     if std::env::var("PROFILE").expect("cargo sets PROFILE") != "release" {
         std::fs::write(out.join("page.rs"), "&[]").expect("OUT_DIR is writable");
-        std::fs::write(out.join("tab.wasm"), "").expect("OUT_DIR is writable");
         return;
     }
-    page(&out);
     let tab = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../face-tab");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target = out.join("tab");
@@ -50,7 +49,7 @@ fn main() {
         "building the tab for wasm32 failed: cargo's errors are above"
     );
     let wasm = target.join("wasm32-unknown-unknown/release/harness_face_tab.wasm");
-    std::fs::copy(&wasm, out.join("tab.wasm")).expect("the tab's wasm was built");
+    page(&out, &wasm);
     println!("cargo::rerun-if-changed=../face-tab/src");
     println!("cargo::rerun-if-changed=../core/src");
     println!("cargo::rerun-if-changed=../substrate/src");
@@ -59,8 +58,8 @@ fn main() {
 /// The page, built by `page.mjs` (its packages installed, then
 /// `rollup.config.mjs` over `src/page`) into `OUT_DIR/page`, listed as
 /// `&[(&str, &[u8])]` of name and bytes, so a new file is built in without
-/// naming it anywhere else.
-fn page(out: &Path) {
+/// naming it anywhere else, with the tab beside them as `tab.wasm`.
+fn page(out: &Path, tab: &Path) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for watched in [
         "src/page",
@@ -88,6 +87,7 @@ fn page(out: &Path) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    std::fs::copy(tab, built.join("tab.wasm")).expect("the tab's wasm was built");
     let mut names: Vec<String> = std::fs::read_dir(&built)
         .expect("the page's build wrote OUT_DIR/page")
         .map(|e| {

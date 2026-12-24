@@ -19,11 +19,11 @@
 // (page.log). Everything it starts, and every Chromium `page` launches for
 // it, carries one mark (demos/end.sh), named for the brain and this clone.
 //
-// `up` builds this clone, uncommitted work and all (dev/build --here, which
-// waits its turn for the machine's build lock), or with --build DIR, or
-// HARNESS_BUILD=DIR in its environment (as `dev/scenarios --build` sets it), runs a stored build (dev/build COMMIT prints one) and its roles/.
+// `up` builds this clone, uncommitted work and all (dev/build --here: in
+// seconds after a change, and slower to run than a release), or with --build DIR, or
+// HARNESS_BUILD=DIR in its environment (as `dev/scenarios --build` sets it), runs a stored release build (dev/build COMMIT prints one) and its roles/.
 // `bin EXE` prints where the brain's build keeps EXE (`harness-api`),
-// so a demo runs the build its brain runs rather than naming target/release.
+// so a demo runs the build its brain runs rather than naming its directory.
 // It ends the
 // brain if it still runs (SIGTERM, then SIGKILL after 10 s), and starts it
 // again on its database and roles/, every role on MODEL: the
@@ -310,7 +310,7 @@ async function up(brain, args) {
   const model = args[0] ?? "scripted";
   // The page is served from disk only for this clone's own build.
   const build = stored
-    ? { brain: path.join(stored, "bin/harness-brain"), page: [] }
+    ? { brain: path.join(stored, "bin/harness-brain"), page: [], tab: undefined }
     : here(brain);
   if (!fs.existsSync(build.brain)) fail(`${build.brain} does not exist`);
   // What its last life wrote since the last look, a crash's panic included.
@@ -320,7 +320,7 @@ async function up(brain, args) {
   if (before.length > 0) console.error(`before this \`up\`, ${saidInLog(brain, before)}`);
   await stop(brain);
   fs.mkdirSync(brain.file("state"), { recursive: true });
-  if (!stored) watchPage(brain);
+  if (build.tab) watchPage(brain, build.tab);
   const log = brain.file("brain.log");
   const tried = new Set();
   for (const port of candidates(brain)) {
@@ -351,10 +351,10 @@ function bin(brain, exe) {
 }
 
 // This clone built by dev/build --here: its harness-brain, and
-// its page as the watch build writes it (`watchPage`).
+// its page as the watch build writes it (`watchPage`), with the build's tab.
 function here(brain) {
   const dir = execFileSync(path.join(repo, "dev/build"), ["--here"], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
-  return { brain: path.join(dir, "harness-brain"), page: ["--page", brain.file("page")] };
+  return { brain: path.join(dir, "harness-brain"), page: ["--page", brain.file("page")], tab: path.join(dir, "tab.wasm") };
 }
 
 // The page's watch build for the brain (crates/face-web/rollup.config.mjs,
@@ -362,8 +362,9 @@ function here(brain) {
 // that does not build, then rebuilt into the same directory on each edit,
 // by a process of the brain's that `stop` and `down` end. A rebuild that
 // fails says why in page-build.log and leaves the last build served.
-function watchPage(brain) {
+function watchPage(brain, tab) {
   try { buildPage(brain.file("page"), { dev: true }); } catch (e) { fail(e.message); }
+  fs.copyFileSync(tab, brain.file("page/tab.wasm"));
   // Rollup's watch holds about 400 MB; its heap is bounded so a leak in it
   // fails the build rather than growing beside the brains.
   const env = { ...process.env, [brain.mark]: "1", NODE_OPTIONS: "--max-old-space-size=512" };

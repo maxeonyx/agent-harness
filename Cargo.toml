@@ -14,3 +14,14 @@ unwrap_used = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# What a clone builds to try a change (dev/build --here): fast to build,
+# and small on disk, which every agent's clone takes.
+[profile.dev]
+debug = false
+
+# The dependencies do the heavy work, such as compressing the page, and are
+# built once for all clones (dev/build-cache). Without this a brain takes
+# half a minute to serve.
+[profile.dev.package."*"]
+opt-level = 1

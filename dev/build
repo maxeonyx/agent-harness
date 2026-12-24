@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The build store: every release build of the harness on this machine, once
+# Builds the harness: a clone lightly, to try a change, or a commit for
+# release, into the build store: every release build on this machine, once
 # per commit, in ~/.local/share/agent-harness/builds/COMMIT/ (COMMIT is 12
 # hex digits): bin/ (harness-brain, harness-limb, act and the other
 # executables), roles/ and dev/, whose scripts the timers beside a brain run
@@ -8,7 +9,11 @@
 #   dev/build COMMIT       puts COMMIT's build in the store; prints its directory
 #   dev/build --here       builds the clone it runs in, uncommitted work and all,
 #                          in its own target directory; prints that directory
-#                          (harness-brain, examples/act)
+#                          (harness-brain, examples/act, and tab.wasm, the
+#                          page's: this build has no page of its own, so its
+#                          brain takes one by --page). It is not for release:
+#                          a change builds in seconds, where a release build
+#                          takes minutes of every CPU, and it runs slower
 #   dev/build fetch [NAME [COMMIT]]
 #                          fetches the builder clone, unless COMMIT is a hash
 #                          stored that the builder has; prints its path
@@ -38,10 +43,9 @@
 #    (crates/face-web/page.mjs): a commit that changes the page's packages
 #    builds locally only with the registry up.
 #
-# Every release build on the machine, `--here` too, holds one machine-wide
-# lock, ~/.local/share/agent-harness/build.lock, so two take turns rather
-# than split the CPUs and memory; one that waits says whose build it waits
-# for. A `--here` with nothing to compile doesn't take it. Inner-loop clippy and dev builds don't take it.
+# Every build for the store on the machine holds one machine-wide lock,
+# ~/.local/share/agent-harness/build.lock, so two take turns rather than
+# split the CPUs and memory; one that waits says whose build it waits for.
 #
 # A relaunch (crates/limb-machine) runs the copy of this script built into
 # the running build: `fetch NAME COMMIT` fetches origin, and the remote
@@ -94,19 +98,31 @@ build_lock() { # what
     echo "$1 (pid $$, since $(date '+%H:%M:%S'))" >"$home/build.holder"
 }
 
-# The release build, as CI's `build` job runs it, in the clone $1; prints
-# the executables it made, one per line. The builder clone builds into its
+# The release build, as CI's `build` job runs it, in the builder clone;
+# prints the executables it made, one per line. It builds into the clone's
 # own target directory, never one a caller's CARGO_TARGET_DIR names, where
-# cargo could take another clone's build as fresh. It holds the lock others
-# wait for, so it takes an agent's share of the CPU, even under `nice`.
-cargo_build() { # clone
+# cargo could take another clone's build as fresh.
+release() {
     local beside=()
-    if [[ ($1 == "$builder" || $(</proc/self/cgroup) == */harness-nice.slice/*) && -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
+    if [[ -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
         beside=(systemd-run --user --scope --quiet --collect --slice=harness.slice)
     fi
-    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && "${beside[@]}" cargo build -q --locked --release --workspace --bins --example act \
+    (cd "$builder" && unset CARGO_TARGET_DIR && "${beside[@]}" cargo build -q --locked --release --workspace --bins --example act \
         --message-format=json-render-diagnostics {lock}>&-) |
         grep -o '"executable":"[^"]*"' | cut -d'"' -f4
+}
+
+# The clone this runs in, built lightly; prints the directory.
+here() {
+    cd "$(git rev-parse --show-toplevel)"
+    local made brain
+    # Cargo says each file it made, as JSON.
+    made=$(cargo build -q --locked --workspace --bins --example act --message-format=json-render-diagnostics &&
+        cargo build -q --locked --package harness-face-tab --lib --target wasm32-unknown-unknown --message-format=json-render-diagnostics) ||
+        die "$PWD does not build"
+    brain=$(grep -o '"executable":"[^"]*/harness-brain"' <<<"$made" | cut -d'"' -f4)
+    cp "$(grep -o '[^"]*\.wasm"' <<<"$made" | tr -d '"')" "${brain%/*}/tab.wasm"
+    echo "${brain%/*}"
 }
 
 # Fetch the builder clone, cloning it first if there is none, under its own
@@ -202,7 +218,7 @@ local_build() { # sha staging
     say "building $short in $builder"
     git -C "$builder" checkout -q --detach --force "$1" {lock}>&-
     local exes
-    exes=$(cargo_build "$builder") || die "$short does not build"
+    exes=$(release) || die "$short does not build"
     mkdir -p "$2/bin"
     # shellcheck disable=SC2086 # one executable path per line
     cp $exes "$2/bin/"
@@ -280,14 +296,7 @@ store() { # sha
 case ${1:-} in
 --here)
     [[ $# -eq 1 ]] || die "usage: dev/build --here"
-    clone=$(git rev-parse --show-toplevel)
-    # Only cargo knows whether anything is out of date: it finds out by
-    # building with a compiler that refuses (dev/rustc-wrapper).
-    exes=$(exec {lock}</dev/null && HARNESS_NO_COMPILE=1 cargo_build "$clone" 2>/dev/null) || {
-        build_lock "a build of $clone"
-        exes=$(cargo_build "$clone") || die "$clone does not build"
-    }
-    dirname "$(grep -m1 '/harness-brain$' <<<"$exes")"
+    here
     ;;
 fetch)
     [[ $# -le 3 ]] || die "usage: dev/build fetch [NAME [COMMIT]]"
