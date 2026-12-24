@@ -340,6 +340,9 @@ function drawPanel() {
 export async function start(h, text, files, after = []) {
   const from = asked, mandate = digest(text), words = files.length ? JSON.stringify(files.map((a) => a.block)) : null;
   let id;
+  // His words have left the box, and no chat shows them until the brain has
+  // them: with no connection, say they are kept.
+  const late = setTimeout(() => say(`“${h.name}” is kept, and starts once the harness is reached again`, true, true), 2000);
   const why = await act((at) => {
     const out = [], next = () => `${at}.${out.length}`;
     id = next();
@@ -350,6 +353,8 @@ export async function start(h, text, files, after = []) {
     if (words) out.push({ Delivery: { id: next(), to: id, content: { Words: digest(words) } } });
     return [...out, ...after];
   }, words ? [text, words] : [text]);
+  clearTimeout(late);
+  if (!why) say("");
   // Shown where he sent it from, unless he has gone on from there meanwhile.
   if (!why && asked === from && !backing) pendingOpen = { id, stays: true };
   return why;
