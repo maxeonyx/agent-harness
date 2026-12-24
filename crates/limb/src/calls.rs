@@ -448,7 +448,7 @@ fn run(job: Job, voice: &Voice, running: &Mutex<HashMap<CallId, Running>>) -> Op
         lock(running).remove(&id);
     };
     let mut report = Report::new(Some(id));
-    match after(before, &cancel, &moving) {
+    match after(before.as_ref(), &cancel, &moving) {
         Ok(After::Ended) => {}
         // It had not begun: the new image runs it from the brain's rows.
         Ok(After::Moving) => {
@@ -458,6 +458,10 @@ fn run(job: Job, voice: &Voice, running: &Mutex<HashMap<CallId, Running>>) -> Op
         Err(_) => {
             voice.settle(report, Outcome::Interrupted { partial: None });
             leave();
+            // The call after it still waits for the one before it to end.
+            if let Some(mut before) = before {
+                let _ = io::copy(&mut before, &mut io::sink());
+            }
             return None;
         }
     }
@@ -522,7 +526,7 @@ enum After {
 
 /// Wait until the call `before` ends (its pipe hangs up), unless this call
 /// is asked to stop (an error) or to move first.
-fn after(before: Option<PipeReader>, cancel: &Cancel, moving: &Cancel) -> io::Result<After> {
+fn after(before: Option<&PipeReader>, cancel: &Cancel, moving: &Cancel) -> io::Result<After> {
     let Some(before) = before else {
         return Ok(After::Ended);
     };

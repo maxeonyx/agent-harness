@@ -269,6 +269,8 @@ struct Changed {
 
 /// A command running, for what it makes ([`makers`]).
 struct Command {
+    /// The agent whose own call it is.
+    task: Option<TaskId>,
     started: SystemTime,
     /// Its agent's directory, where it starts.
     dir: Option<PathBuf>,
@@ -751,6 +753,7 @@ impl Inner {
             return;
         }
         let command = Command {
+            task: Written::of(running.id, &written.caller).map(|(task, _)| task),
             started,
             dir: running.dir.and_then(|dir| absolute(dir).ok()),
             input: String::from_utf8_lossy(running.input).into_owned(),
@@ -768,7 +771,9 @@ impl Inner {
     /// a command's writes, and anyone's outside the harness, reach the
     /// contexts that read them. Each [`Command`] that made a change is
     /// credited with it, whichever call found it, and the change names it (the
-    /// finder, of several), so its caller is not told of its own writes.
+    /// finder, of several), so its caller is not told of its own writes. Where
+    /// that is only the likeliest story, its caller still hasn't seen the
+    /// file, so it can't overwrite someone else's change unshown.
     fn rescan(&self, report: &mut Report, id: CallId) {
         let mut watched = lock(&self.watched);
         for change in report.changes() {
@@ -783,17 +788,24 @@ impl Inner {
             };
             if now.version != before.version {
                 let mut commands = lock(&self.commands);
-                let by = makers(&commands, id, &now);
+                let (by, sure) = makers(&commands, id, &now);
                 let one = by.iter().find(|by| **by == id).or(by.first());
                 report.changed(resource.clone(), now.version, one.copied());
                 for command in by {
                     if let Some(command) = commands.get_mut(&command)
                         && command.knows.contains(resource)
                     {
-                        command.made.push(Observation {
+                        let made = Observation {
                             resource: resource.clone(),
                             version: now.version,
-                        });
+                        };
+                        if let (false, Some(task)) = (sure, command.task) {
+                            let mut own = lock(&self.own);
+                            let unseen = &mut own.entry(task).or_default().unseen;
+                            unseen.retain(|o| o.resource != *resource);
+                            unseen.push(made.clone());
+                        }
+                        command.made.push(made);
                     }
                 }
             }
@@ -822,10 +834,11 @@ impl Command {
 /// files they don't name (`git pull`, a script): where none names it, it is
 /// the only one running that an agent waits on, or of several, the finder's
 /// own. A command in the background may run for hours beside other people's
-/// changes, so it makes only what it names.
-fn makers(commands: &HashMap<CallId, Command>, finder: CallId, now: &Seen) -> Vec<CallId> {
+/// changes, so it makes only what it names. It is sure only of the one
+/// command that names the file.
+fn makers(commands: &HashMap<CallId, Command>, finder: CallId, now: &Seen) -> (Vec<CallId>, bool) {
     let Some(changed) = &now.changed else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let ran = |c: &Command| {
         c.started - COARSE <= changed.at
@@ -840,17 +853,19 @@ fn makers(commands: &HashMap<CallId, Command>, finder: CallId, now: &Seen) -> Ve
         .map(|(id, _)| *id)
         .collect();
     if !named.is_empty() {
-        return named;
+        let sure = named.len() == 1;
+        return (named, sure);
     }
     let waited: Vec<CallId> = (running.iter())
         .filter(|(_, c)| c.waited_on())
         .map(|(id, _)| *id)
         .collect();
-    match waited.as_slice() {
+    let likely = match waited.as_slice() {
         [one] => vec![*one],
         several if several.contains(&finder) => vec![finder],
         _ => Vec::new(),
-    }
+    };
+    (likely, false)
 }
 
 /// When the file at `path` last changed, as far as the disk says, and the
@@ -975,6 +990,10 @@ struct Own {
     written: VecDeque<Together>,
     /// When its latest commands ran, oldest first.
     commands: VecDeque<(SystemTime, SystemTime)>,
+    /// Files its commands likely changed ([`makers`]), at the version its
+    /// context holds for that, until a call of its own shows it one.
+    #[serde(default)]
+    unseen: Vec<Observation>,
 }
 
 /// What the calls [written](Written) together have done so far.
@@ -1051,15 +1070,15 @@ impl Inner {
                 observed: Vec::new(),
                 shown: Vec::new(),
             });
-        match outcome {
-            Outcome::Refused {
-                shown: Some(shown), ..
-            } => together.shown.extend(shown.observes.iter().cloned()),
-            outcome => {
-                if let Some(output) = outcome.output() {
-                    together.observed.extend(output.observes.iter().cloned());
-                }
+        let (seen, output) = match outcome {
+            Outcome::Refused { shown, .. } => (&mut together.shown, shown.as_ref()),
+            outcome => (&mut together.observed, outcome.output()),
+        };
+        if let Some(output) = output {
+            if call.tool != "bash" {
+                own.unseen.retain(|o| !output.observes.contains(o));
             }
+            seen.extend(output.observes.iter().cloned());
         }
         own.written.push_back(together);
         if own.written.len() > WRITTEN {
@@ -1090,11 +1109,18 @@ impl Inner {
             .is_some_and(|own| observes.iter().all(|o| own.shown.contains(o)))
     }
 
-    /// Whether `caller`'s own command last changed `path`: it changed while
-    /// one ran that it waited on. Beside one in the background, which may run
-    /// for hours, the change is as likely someone else's. A command's other writes reach this set only as changes to
-    /// what some context has seen ([`Inner::rescan`]); a file it made that
-    /// nobody has seen, it has seen as its maker.
+    /// Whether `caller`'s context holds `known` only as what its commands
+    /// likely left ([`Own::unseen`]).
+    pub(crate) fn unseen(&self, caller: &Caller, known: &Observation) -> bool {
+        let (Caller::Agent { task, .. } | Caller::Program { task, .. }) = caller else {
+            return false;
+        };
+        (lock(&self.own).get(task)).is_some_and(|own| own.unseen.contains(known))
+    }
+
+    /// Whether `caller`'s own command made the file at `path`, which it has
+    /// not seen: it changed while one ran that it waited on. Its changes to
+    /// a file some context has seen are found by [`Inner::rescan`].
     pub(crate) fn made_by(&self, caller: &Caller, path: &Path) -> bool {
         let (Caller::Agent { task, .. } | Caller::Program { task, .. }) = caller else {
             return false;

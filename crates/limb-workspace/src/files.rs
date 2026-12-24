@@ -221,9 +221,9 @@ impl Inner {
                 observes: Vec::new(),
             }
         } else {
-            let (view, full) = self.shown(call, ran.output, report);
+            let (view, full) = self.shown(call, ran.output, &ended, report);
             Output {
-                model: report.text(&format!("{view}{ended}")),
+                model: report.text(&view),
                 full,
                 value: None,
                 observes: Vec::new(),
@@ -254,7 +254,7 @@ impl Inner {
         }
         // The whole of it goes to a file, not into the records.
         let mut whole = Report::new(None);
-        let (view, _) = self.shown(running.id, output.clone().finish(), &mut whole);
+        let (view, _) = self.shown(running.id, output.clone().finish(), "", &mut whole);
         let view = Bytes::from(view);
         self.voice.say(Batch {
             facts: vec![Fact::Change(Change {
@@ -274,10 +274,11 @@ impl Inner {
         let shown = &place.name;
         if place.path.is_dir() {
             let names = names(&place.path).map_err(|e| format!("cannot list {shown}: {e}"))?;
-            return Ok(report.completed(
-                &budgeted(names.iter().map(String::as_str), 1, false),
-                Vec::new(),
-            ));
+            let said = match names.is_empty() {
+                true => "(empty directory)".into(),
+                false => budgeted(names.iter().map(String::as_str), 1, false),
+            };
+            return Ok(report.completed(&said, Vec::new()));
         }
         let bytes = contents(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
         let observes = self.observations(&place.name, Version::Is(Digest::of(&bytes)));
@@ -313,7 +314,12 @@ impl Inner {
             .lines()
             .skip(offset - 1)
             .take(input.limit.unwrap_or(usize::MAX));
-        Ok(report.completed(&budgeted(lines, offset, true), observes))
+        let mut said = budgeted(lines, offset, true);
+        if said.is_empty() {
+            let has = self::lines(content.lines().count());
+            said = format!("(no lines there: the file has {has})");
+        }
+        Ok(report.completed(&said, observes))
     }
 
     /// What a program is given by `read`: a file's text as it is, or a
@@ -382,11 +388,11 @@ impl Inner {
             let said = format!("{SAME}: {path} is as it was.");
             return Ok(report.completed(&said, self.observations(&place.name, target)));
         }
-        let seen = self.seen(&place, call);
-        let mine = self.made_by(&call.caller, &place.path);
-        if seen.is_some_and(|seen| seen != current) && !mine {
+        let seen = self.seen(&place, call, current);
+        if seen == Some(false) {
             return Ok(self.refuse(root, id, &place, current, call, report));
         }
+        let new_to_it = seen.is_none() && !self.made_by(&call.caller, &place.path);
         if let Some(parent) = place.path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -407,7 +413,7 @@ impl Inner {
         // Over a file the caller never saw, a collision shows at once.
         let said = match was {
             None => format!("Wrote {path}, {what}."),
-            Some(was) if seen.is_none() && !mine => {
+            Some(was) if new_to_it => {
                 format!("Wrote {path}: {what}. You had not seen what was there ({was}).")
             }
             Some(_) => format!("Wrote {path}: {what}."),
@@ -480,8 +486,8 @@ impl Inner {
             };
             count += found;
         }
-        let seen = self.seen(&place, call);
-        let knew = seen == Some(current) || self.made_by(&call.caller, &place.path);
+        let seen = self.seen(&place, call, current);
+        let knew = seen.unwrap_or_else(|| self.made_by(&call.caller, &place.path));
         replace(&place.path, edited.as_bytes()).map_err(|e| format!("cannot write {path}: {e}"))?;
         let version = Version::Is(Digest::of(edited.as_bytes()));
         self.changed(report, &place.name, version, id);
@@ -499,15 +505,17 @@ impl Inner {
 
     /// The view of an output, and the whole of it when the view left some
     /// out: kept as a file the agent can `read` or search, which the view
-    /// names, and, as much as a record holds, as a value for Max.
+    /// names, and, as much as a record holds, as a value. Both close with how
+    /// it `ended`.
     fn shown(
         &self,
         call: CallId,
         output: Truncated,
+        ended: &str,
         report: &mut Report,
     ) -> (String, Option<ValueId>) {
         let Some(whole) = output.whole else {
-            return (output.text, None);
+            return (output.text + ended, None);
         };
         let kept = self.outputs.keep(call, &whole);
         let said = match kept {
@@ -517,13 +525,18 @@ impl Inner {
             ),
             Err(e) => format!("[cut to fit; the whole output could not be kept: {e}]\n"),
         };
-        (output.text + &said, Some(report.value(recorded(whole))))
+        let mut whole = recorded(whole);
+        if !whole.ends_with(b"\n") {
+            whole.push(b'\n');
+        }
+        whole.extend_from_slice(ended.as_bytes());
+        (output.text + &said + ended, Some(report.value(whole)))
     }
 
-    /// The version of the file at `place` that `call`'s caller last saw, if
-    /// it has seen it: named as its context saw it, which may have been by
+    /// Whether `call`'s caller, if it has seen the file at `place`, last saw
+    /// it as it is now: named as its context saw it, which may have been by
     /// another path to the same file.
-    fn seen(&self, place: &Place, call: &Call) -> Option<Version> {
+    fn seen(&self, place: &Place, call: &Call, current: Version) -> Option<bool> {
         let key = self.key(crate::FILE, &place.name);
         call.expects
             .iter()
@@ -533,7 +546,7 @@ impl Inner {
                     && o.resource.name().starts_with('/')
                     && canonical(Path::new(&o.resource.name())) == place.path
             })
-            .map(|o| o.version)
+            .map(|o| o.version == current && !self.unseen(&call.caller, o))
     }
 
     /// The refusal of a write whose caller saw the file before it changed
