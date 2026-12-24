@@ -990,7 +990,7 @@ export async function dictate() {
   if (!box) return;
   // Dictation goes in at the caret, a space from the word before it.
   let at = box.selectionEnd;
-  if (at > 0 && !/\s/.test(box.value[at - 1])) { box.setRangeText(" ", at, at, "end"); at += 1; prev = box.value; }
+  if (at > 0 && !/\s/.test(box.value[at - 1])) { box.setRangeText(" ", at, at, "end"); onInput(); at = box.selectionEnd; }
   const l = dictation = { ws: null, mic: null, key: box.dataset.key, T: "", P: 0, start: at, pieces: [], deaf: null };
   micShows(true);
   say("Connecting");
