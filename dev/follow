@@ -22,7 +22,7 @@
 # - a relaunch that didn't open;
 # - main's slow checks or its build failing, until they pass again;
 # - the brain's state differing from its records, looked at daily;
-# - its own ticks failing for an hour, as with GitHub down.
+# - its own ticks failing for an hour, as with GitHub or the page down.
 #
 # Each relaunch adds a JSON line to
 # ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time:
@@ -34,6 +34,9 @@ set -euo pipefail
 
 repo=maxeonyx/agent-harness
 SPACING=900
+# Longer than any relaunch takes, waiting for others' builds included: one
+# that hangs would keep every later commit from running, with nobody told.
+ENDS=2h
 
 die() { echo "dev/follow: $*" >&2; exit 1; }
 [[ $# -eq 2 ]] || die "usage: dev/follow NAME PORT"
@@ -89,7 +92,7 @@ tick() {
     flock -n "$data/relaunch.lock" true || { echo "a relaunch of $name is under way"; return 0; }
     local running
     running=$(curl -sf --max-time 10 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source) ||
-        { echo "$name's face didn't answer on port $port"; return 0; }
+        { echo "$name's face didn't answer on port $port"; return 1; }
     checks
 
     # Main's commits the running build lacks, newest first, and of those
@@ -120,7 +123,8 @@ relaunch() {
     echo "relaunching $name from $1 onto $2"
     # The last stage it says is how it ended, and its words may run on over
     # more lines. 9>&-: the tick's lock is not the brain's it starts.
-    entry=$({ "$limb" relaunch "$unit" "$2" 9>&- 2>&1 || true; } |
+    entry=$({ timeout "$ENDS" "$limb" relaunch "$unit" "$2" 9>&- 2>&1 ||
+        (($? != 124)) || echo "it had not ended in $ENDS, so it was stopped"; } |
         while IFS= read -r line; do jq -nc --arg at "$(now)" --arg line "$line" '{$at, $line}'; done |
         jq -sc --arg commit "$2" --arg from "$1" --arg start "$start" --argjson epoch "$epoch" '
             map(.line) as $lines | "^(?<outcome>refused at rehearsal|failed its gate|opened|went back): (?<words>.*)" as $stage
