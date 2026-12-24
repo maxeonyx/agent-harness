@@ -14,6 +14,10 @@
 //! build and listens again) ends quietly, at once once its socket accepts
 //! again, so the brain links again on its next tick.
 //!
+//! While it carries the link it asks the limb for its hello now and then
+//! ([`watch`]), and kills one that has hung: its calls would never end, and
+//! every agent that works through it would wait on them for good.
+//!
 //! Where there is a systemd user manager, the limb runs in a scope of its
 //! own (`harness-limb-<limb>.scope`), so it is no part of the brain's
 //! service: restarting the service leaves it running, and
@@ -23,6 +27,7 @@
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,9 +35,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use harness_core::id::LimbId;
+use harness_runtime::{Cancel, process};
 
 use crate::State;
 use crate::scope::{end, own_slice, user_manager};
+use crate::serve::peer_pid;
 
 /// How long a starting limb gets to listen.
 const START: Duration = Duration::from_secs(30);
@@ -42,6 +49,12 @@ const POLL: Duration = Duration::from_millis(50);
 /// ending, or to accept again, if it is not.
 const ENDING: Duration = Duration::from_secs(2);
 
+/// How often the limb is asked for its hello.
+const ASK: Duration = Duration::from_secs(60);
+/// How long it may take to say it. To end it loses the commands it runs, so
+/// far longer than a machine short of everything holds one up.
+const HUNG: Duration = Duration::from_secs(5 * 60);
+
 pub fn run(limb: LimbId, start_it: bool) -> Result<ExitCode, String> {
     let state = State::enter(limb).map_err(|e| e.to_string())?;
     let from = std::fs::metadata(state.log()).map(|m| m.len()).unwrap_or(0);
@@ -50,6 +63,8 @@ pub fn run(limb: LimbId, start_it: bool) -> Result<ExitCode, String> {
         Err(_) if start_it => start(limb, &state, from)?,
         Err(e) => return Err(format!("the limb {limb} is not running: {e}")),
     };
+    let socket = state.socket();
+    thread::spawn(move || watch(socket));
     if relay(stream).map_err(|e| format!("the link: {e}"))? == Closed::ByBrain {
         return Ok(ExitCode::SUCCESS);
     }
@@ -128,6 +143,38 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
             ));
         }
         thread::sleep(POLL);
+    }
+}
+
+/// Kill the limb that listens at `socket` once it has hung, so that the
+/// link ends, and the brain starts it again and settles what it ran.
+fn watch(socket: &Path) {
+    loop {
+        thread::sleep(ASK);
+        // One that takes no connection has ended, or is ending.
+        let Ok(mut stream) = UnixStream::connect(socket) else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(HUNG));
+        match stream.read(&mut [0]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            _ => continue,
+        }
+        let Some(limb) = peer_pid(&stream).ok().and_then(process) else {
+            continue;
+        };
+        errln!(
+            "the limb (PID {}) has answered nothing for {}s: killing it, to start another",
+            limb.pid,
+            HUNG.as_secs()
+        );
+        let still = || {
+            let now = process(limb.pid).filter(|p| p.start == limb.start);
+            now.into_iter().collect()
+        };
+        if let Ok(mut waiter) = Cancel::new().waiter() {
+            let _ = harness_runtime::end(&mut waiter, Instant::now(), None, still, || None);
+        }
     }
 }
 

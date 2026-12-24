@@ -1298,7 +1298,9 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
         Outcome::Unknown => (
             said(
                 "The outcome of this call is unknown: the harness lost touch with it while it ran. \
-                 It may or may not have finished, and it was not run again. Check what it did before you rely on it.",
+                 It may or may not have finished, and it was not run again. \
+                 If its machine has started since (`uptime -s`), it ended then. \
+                 Check what it did before you rely on it.",
             ),
             true,
         ),
