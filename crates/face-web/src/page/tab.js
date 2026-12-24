@@ -264,7 +264,7 @@ class Replica {
       if (hold) { ws.send(tabBytes("hold", this.h, deflate)); this.link.sent(); }
       if (this.focusing) this.state(); else this.answer(); // a brain that cuts nothing is never behind
       this.shipUnsent();
-      if (this === tab) wire();
+      if (this === tab) wire().catch(() => {}); // asked again at the next link
     };
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;
