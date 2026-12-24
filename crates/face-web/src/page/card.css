@@ -198,6 +198,8 @@
     .prose .copy { position: static; display: block; margin: -.4em 0 0 auto; opacity: .6; }
     .prose.entry:has(> .copy) > .raw-toggle { position: absolute; bottom: .45em; right: 2.4em; margin: 0; }
   }
+  .copy-part { position: absolute; z-index: 1; font-size: 12px; width: 2em; height: 2em; background: var(--paper); border-radius: 4px; }
+  @media (hover: none) { .copy-part { font-size: 18px; } }
   .prose > :first-child { margin-top: 0; } .prose > :nth-last-child(1 of :not(.raw-toggle, .copy)) { margin-bottom: 0; }
   .prose p, .prose ul, .prose ol, .prose pre, .prose blockquote, .prose table { margin: .65em 0; }
   .prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--serif); line-height: 1.25; margin: 1.1em 0 .45em; }

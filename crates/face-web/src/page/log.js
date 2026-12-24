@@ -758,7 +758,7 @@ function entry(s, into, e, t, before, only) {
       const p = cited(markdown(b.text || ""));
       p.classList.add("entry");
       const copy = icon("copy", "copy", "Copy");
-      copy.onclick = () => copied(copy, b.text || "");
+      copy.onclick = () => copied(copy, b.text || "", richly(b.text || ""));
       p.append(copy);
       into.append(p);
     } else if (b.type === "tool_use" || b.type === "server_tool_use") {
@@ -1011,14 +1011,9 @@ function cited(root) {
   for (const a of root.querySelectorAll('a[title^="cite: "]')) { a.className = "cite"; a.title = a.title.slice(6); }
   return root;
 }
-// What Max copies: the Markdown as plain text, and as rich text where it
-// is pasted somewhere that takes it, the passage's HTML made from its
-// Markdown as he copies it.
-async function copied(button, text) {
-  const passage = document.createElement("template");
-  passage.innerHTML = proseHtml(text);
-  cited(passage.content);
-  const html = passage.innerHTML;
+// What Max copies: plain text, and `html` where he pastes it somewhere that
+// takes rich text.
+async function copied(button, text, html) {
   const item = window.ClipboardItem && new ClipboardItem({
     "text/plain": new Blob([text], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }),
   });
@@ -1026,6 +1021,36 @@ async function copied(button, text) {
   $("svg", button).innerHTML = ICONS.tick;
   setTimeout(() => { $("svg", button).innerHTML = ICONS.copy; }, 1200);
 }
+// A passage's HTML, made from its Markdown.
+function richly(text) {
+  const passage = document.createElement("template");
+  passage.innerHTML = proseHtml(text);
+  cited(passage.content);
+  return passage.innerHTML;
+}
+
+// Copy, on one quote or block of code: a draft he is to send, or a command,
+// without the words around it. One button for them all, over the block his
+// mouse is on or he last tapped, where the block's top is or, above the
+// view, where the view's is.
+const partCopy = icon("copy", "copy-part", "Copy this part"), laneEl = $(".lane", scrollEl);
+let part = null;
+partCopy.hidden = true;
+laneEl.append(partCopy);
+function aimCopy(at) {
+  if (at === partCopy || partCopy.contains(at)) return;
+  part = at?.closest?.(".prose:not(.quiet, .raw) :is(pre, blockquote), .sheet :is(pre, blockquote)") ?? null;
+  partCopy.hidden = !part;
+  if (!part) return;
+  const block = part.getBoundingClientRect(), lane = laneEl.getBoundingClientRect(), view = scrollEl.getBoundingClientRect();
+  partCopy.style.top = `${Math.max(block.top, view.top) - lane.top}px`;
+  partCopy.style.right = `${lane.right - block.right}px`;
+}
+scrollEl.addEventListener("pointerover", (e) => { if (e.pointerType === "mouse") aimCopy(e.target); });
+scrollEl.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") aimCopy(null); });
+scrollEl.addEventListener("click", (e) => { if (e.pointerType !== "mouse") aimCopy(e.target); });
+addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") aimCopy(e.target.closest?.(".copy-part")); }, { capture: true });
+partCopy.onclick = () => copied(partCopy, part.innerText.trim(), part.matches("pre") ? part.outerHTML : part.innerHTML);
 
 // One response's tool calls, with no words between them, are one block, folded
 // to what they did: each call's summary in turn, or the tools' names when
