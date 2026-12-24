@@ -21,14 +21,7 @@ pub fn clone(clone: &Branch, dir: &Path) -> io::Result<()> {
     let path = partial.to_string_lossy();
     git(
         None,
-        &[
-            "clone",
-            "--recursive",
-            "--filter=blob:none",
-            "--quiet",
-            &clone.from,
-            &path,
-        ],
+        &["clone", "--recursive", "--quiet", &clone.from, &path],
     )?;
     let remote = format!("origin/{}", clone.name);
     let exists = git(

@@ -80,6 +80,9 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool, facing: bool) -> ToolSet {
     let forks_only = roles.is_empty();
     // What only a role that can start fresh agents is told of them.
     let fresh = |said: &'static str| if forks_only { "" } else { said };
+    // Whether one of them could take on work of the agent's own: `blank`,
+    // which holds nothing, only answers.
+    let hands = roles.iter().any(|r| r.works_in_a_directory());
     let mut said = format!(
         "All the calls of one response start together, and you get all of their results together, once the last \
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
@@ -104,7 +107,10 @@ Each of Max's messages, mandates and answers is labelled `max:…`: name it in `
 to {fresh_or}a resume, which has not heard what he said to you since it finished.\n\n\
 A fork can itself spawn{and_start}. A spawn reports once, when its last task has finished, so \
 start separately, each in a background `spawn` of its own, the pieces of work you will act on separately.",
-        larger = fresh(" Start a fresh agent for a larger task, or for work in another role."),
+        larger = match hands {
+            true => " Start a fresh agent for a larger task, or for work in another role.",
+            false => "",
+        },
         kinds = match forks_only {
             true => "a fork of you or a resume",
             false => "a fork of you, a resume, or a fresh agent",
@@ -115,7 +121,7 @@ start separately, each in a background `spawn` of its own, the pieces of work yo
         fresh_or = fresh("fresh agents, or to "),
         and_start = fresh(", and start the roles you can"),
     );
-    let chats = facing && !forks_only;
+    let chats = facing && roles.iter().any(|r| !r.tools.is_empty());
     if chats {
         said.push_str(
             "\n\nA `chat` is Max's own, with a fresh agent, for when he should talk to one himself rather than through \
@@ -139,9 +145,11 @@ the call returns at once, and when he marks it done, its last message comes to y
                 role.description
             ));
         }
+    }
+    if hands {
         said.push_str(match dir {
             true => "\n\nA fresh agent in a role that works in a directory works in yours, as a fork does, or in the `dir` you give it: \
-relative to yours, absolute, or `~/…`. It starts once the calls to your workspace written before its `spawn` have ended, whether or not they worked. \
+relative to yours, absolute, or `~/…`. It starts, as a resume does, once the calls to your workspace written before its `spawn` have ended, whether or not they worked. \
 So to give it a clone of its own, make the clone just before the `spawn`, in the same response if you like, name it as its `dir`, \
 and say in its mandate which repository and branch it should find there.",
             false => "\n\nA fresh agent in a role that works in a directory works in the `dir` you give it: absolute, or `~/…`.",
