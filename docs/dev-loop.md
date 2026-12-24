@@ -10,7 +10,7 @@ One small thing that shows the change itself: a demo that still passes shows onl
 - **The page.** On that brain, an edit in `crates/face-web/src/page` shows on a full reload, with no cargo build. A page that fails to build says why in `.drive.ignore/NAME/page-build.log`.
 - **A demo.** [`demos/README.md`](../demos/README.md) says which shows what you changed.
 - **Without building.** The first build in a clone takes a minute or more, and after a change it takes seconds. For a change to a script or a demo, `HARNESS_BUILD=DIR` runs a test brain or a demo on a stored build: take the one a brain runs, `~/.local/share/agent-harness/NAME/build`, since some in the store are demos' builds, broken on purpose. Stored builds are for release, and a clone's own runs slower, so measure speed, and open a copy of Max's real data, on a stored one: `dev/build HEAD` prints yours, from GitHub or by building it, which takes minutes and every CPU.
-- **On the real model:** `up sonnet/low`. For one API call on Max's login: `cargo run -q -p harness-provider --bin harness-api -- GET /v1/models`.
+- **On the real model:** `up sonnet/low`, where the machine is signed in for test brains (`~/.local/share/agent-harness/login.sqlite`): Max's work machine isn't. For one API call on Max's login: `cargo run -q -p harness-provider --bin harness-api -- GET /v1/models`.
 - **On his real data:** `dev/snapshot NAME OUT` copies a running brain's database, once per task, never `cp` or sqlite3's `.backup`.
 
 `dev/check` then does format, lint, types and compile for what you changed: seconds for a script or the page, a minute or so for Rust. If it says a tool is missing, it says how to install it.

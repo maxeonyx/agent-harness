@@ -6,7 +6,9 @@
 //                      origin/main, uncommitted work included
 //   dev/check --all    the whole tree (what CI's slow run does)
 //
-// The steps run side by side; one with nothing to check says so.
+// It says one line when all is well, and otherwise what is wrong, so its
+// output needs no `tail`, which would hide its exit code from what follows.
+// The steps run side by side.
 //
 // Types: `deno check` runs non-strict over the whole page, since a change to
 // one module can break its importers, and for the same reason over all the
@@ -263,30 +265,24 @@ function demosAgainstRows(readme, files) {
 
 // --- the steps ---
 
-function none(note) {
-  return { status: "none", problems: [], note };
-}
-
-function result(problems, note) {
-  return { status: problems.length === 0 ? "ok" : "fail", problems, note };
-}
-
+// Each returns what is wrong, one problem a string: none when all is well, or
+// nothing it checks changed.
 const STEPS = {
   async "rust-fmt"({ all, paths }) {
-    if (!all && !paths.some((f) => f.endsWith(".rs") || RUST_GLOBAL.has(f))) return none("no Rust changed");
+    if (!all && !paths.some((f) => f.endsWith(".rs") || RUST_GLOBAL.has(f))) return [];
     const { code, out, err } = await run("cargo", ["fmt", "--all", "--check"]);
-    if (code === 0) return result([]);
+    if (code === 0) return [];
     const diffs = [...out.matchAll(/^Diff in (\S+?):(\d+):/gm)].map((m) => `${relative(ROOT, m[1])}:${m[2]}: not formatted (cargo fmt --all fixes it)`);
-    return result(diffs.length > 0 ? diffs : [(err + out).trim()]);
+    return diffs.length > 0 ? diffs : [(err + out).trim()];
   },
 
   async "rust-lint"({ all, paths }) {
     const global = all || paths.some((f) => RUST_GLOBAL.has(f));
     const metadata = await run("cargo", ["metadata", "--format-version", "1", "--no-deps", "--locked"]);
-    if (metadata.code !== 0) return result([`cargo metadata failed:\n${metadata.err}`]);
+    if (metadata.code !== 0) return [`cargo metadata failed:\n${metadata.err}`];
     const graph = crateGraph(JSON.parse(metadata.out));
     const crates = global ? graph.crates.map((c) => c.name) : affectedCrates(paths, graph);
-    if (crates.length === 0) return none("no Rust changed");
+    if (crates.length === 0) return [];
     const scope = global ? ["--workspace"] : crates.flatMap((c) => ["-p", c]);
     const clippy = (args) => run("cargo", ["clippy", "--locked", "--message-format=short", ...args, "--", "-D", "warnings"]);
     // One at a time: two cargo commands on one target directory wait on its lock anyway.
@@ -294,11 +290,10 @@ const STEPS = {
     const lib = graph.crates.some((c) => c.lib && crates.includes(c.name)) ? ["--lib"] : [];
     const runs = [await clippy([...lib, "--bins", "--examples", ...scope])];
     if (crates.includes("harness-face-tab")) runs.push(await clippy(["-p", "harness-face-tab", "--target", "wasm32-unknown-unknown"]));
-    const problems = runs.filter((r) => r.code !== 0).flatMap((r) => {
+    return runs.filter((r) => r.code !== 0).flatMap((r) => {
       const lines = r.err.split("\n").filter((l) => /^[^\s:]+:\d+:\d+: (error|warning)/.test(l));
       return lines.length > 0 ? lines : [r.err.trim().split("\n").slice(-20).join("\n")];
     });
-    return result(problems, global ? "the whole workspace" : crates.join(" "));
   },
 
   async "js-lint"({ all, paths, files: everyFile }) {
@@ -306,7 +301,7 @@ const STEPS = {
     const files = paths.filter(lintable);
     const whole = all || paths.includes("deno.json");
     const bare = (whole ? everyFile : paths).filter(isBareNodeScript);
-    if (!whole && files.length === 0 && bare.length === 0) return none("no JavaScript changed");
+    if (!whole && files.length === 0 && bare.length === 0) return [];
     const runs = [];
     if (whole || files.length > 0) runs.push(run("deno", ["lint", "--json", ...(whole ? [] : files)]));
     // An extensionless script has no extension to say what it is, so deno lint is told.
@@ -320,7 +315,7 @@ const STEPS = {
       for (const e of report.errors) problems.push(`${relative(ROOT, e.file_path)}: ${e.message}`);
       if (code !== 0 && report.diagnostics.length === 0 && report.errors.length === 0) problems.push(err.trim() || `deno lint failed (exit ${code}) and reported nothing`);
     }
-    return result(problems);
+    return problems;
   },
 
   async "js-types"({ all, paths, files }) {
@@ -329,7 +324,7 @@ const STEPS = {
     // A script's change can break the scripts that import it, so one changed
     // script checks them all.
     const scripts = whole || paths.some(isNodeScript) ? files.filter(isNodeScript) : [];
-    if (!page && scripts.length === 0) return none("no page module or Node script changed");
+    if (!page && scripts.length === 0) return [];
     const programs = [];
     // Svelte's files (`.svelte`, and `.svelte.js` with its runes) are Svelte's
     // compiler's to check, in the page's build.
@@ -345,24 +340,24 @@ const STEPS = {
       problems.push(...found.filter((e) => !isVendored(e.file) && !TYPES_NOISE.has(e.code)).map((e) => `${e.file}:${e.line}:${e.col}: ${e.code}: ${e.message}`));
       if (c.code !== 0 && found.length === 0 && graph.length === 0) problems.push((c.err || c.out).trim());
     }
-    return result(problems);
+    return problems;
   },
 
   // The page's build, which fails on a warning of Svelte's compiler. Clippy
   // doesn't make it: a debug build has no page (crates/face-web/build.rs).
   async page({ all, paths }) {
-    if (!all && !paths.some((f) => underAny(f, [PAGE, "crates/face-web/page.mjs", "crates/face-web/rollup.config.mjs", "package"]))) return none("no page file changed");
+    if (!all && !paths.some((f) => underAny(f, [PAGE, "crates/face-web/page.mjs", "crates/face-web/rollup.config.mjs", "package"]))) return [];
     const { code, out, err } = await run("node", ["crates/face-web/page.mjs", "build", ".drive.ignore/check-page"]);
-    return result(code === 0 ? [] : [(out + err).trim()]);
+    return code === 0 ? [] : [(out + err).trim()];
   },
 
-  async shell({ all, paths }) {
+  async shell({ paths }) {
     const scripts = paths.filter(isShellScript);
-    if (scripts.length === 0) return none(all ? "no shell scripts" : "no shell script changed");
+    if (scripts.length === 0) return [];
     const { code, out, err } = await run("shellcheck", ["-S", "error", "-f", "gcc", ...scripts]);
-    if (code === 0) return result([], `${scripts.length} scripts`);
+    if (code === 0) return [];
     const lines = out.split("\n").filter((l) => l.trim() !== "");
-    return result(lines.length > 0 ? lines : [err.trim()]);
+    return lines.length > 0 ? lines : [err.trim()];
   },
 
   async literals({ paths }) {
@@ -379,13 +374,13 @@ const STEPS = {
         }
       });
     }
-    return result(problems);
+    return problems;
   },
 
   // What the change adds, committed or not. GitHub's push protection refuses
   // the token formats it knows again at the push.
   async secrets({ all, change }) {
-    if (all) return none("only on a change");
+    if (all) return [];
     const flags = ["--no-banner", "--redact", "--exit-code", "0", "--report-format", "json", "--report-path", "-", "-l", "error"];
     const scans = [
       run("gitleaks", ["git", ...flags, "--staged", "."]),
@@ -404,52 +399,47 @@ const STEPS = {
         problems.push(`${f.File}:${f.StartLine}: ${f.Description} (${f.RuleID}, ${commit}). If it is a real secret, revoke it; it stays in git history.`);
       }
     }
-    return result([...new Set(problems)]);
+    return [...new Set(problems)];
   },
 
   async names({ files }) {
     const topLevel = new Set(files.map((f) => f.split("/")[0]));
     const problems = files.filter((f) => DOCS.test(f)).flatMap((doc) => brokenNames(doc, readText(doc) ?? "", topLevel));
     problems.push(...demosAgainstRows(readText("demos/README.md") ?? "", files));
-    return result(problems);
+    return problems;
   },
 
 };
 
 // --- the run ---
 
-async function timed(name, step, input) {
-  const start = performance.now();
-  let outcome;
+async function problemsOf(name, step, input) {
   try {
-    outcome = await step(input);
+    return await step(input);
   } catch (e) {
-    outcome = result([e instanceof MissingTool ? e.message : `${name} itself failed: ${e.stack}`]);
+    return [e instanceof MissingTool ? e.message : `${name} itself failed: ${e.stack}`];
   }
-  return { name, ...outcome, seconds: (performance.now() - start) / 1000 };
 }
 
-function report(change, all, results) {
-  const out = [];
-  const scope = all ? "the whole tree" : `${change.changed.length + change.deleted.length} files changed since ${change.base.slice(0, 8)}, the merge base with origin/main`;
-  out.push(`dev/check on ${change.head.slice(0, 8)}${change.dirty ? " with uncommitted changes" : ""}: ${scope}`);
-  for (const r of results) {
-    const mark = { ok: "ok  ", fail: "FAIL", none: "–   " }[r.status];
-    out.push(`  ${mark} ${r.name.padEnd(10)} ${[r.status === "none" ? undefined : `${r.seconds.toFixed(1)} s`, r.note].filter((w) => w !== undefined).join("  ")}`);
-    for (const p of r.problems) out.push(`         ${p.replaceAll("\n", "\n         ")}`);
-  }
-  const failed = results.filter((r) => r.status === "fail").map((r) => r.name);
-  out.push(failed.length === 0 ? "dev/check passed" : `dev/check failed: ${failed.join(", ")}`);
-  return out.join("\n");
-}
+// The most problems shown of one step: enough to start on, and to see whether
+// they are one mistake.
+const SHOWN = 20;
 
 async function main() {
   const { all } = parseArgs(process.argv.slice(2));
   const change = await readChange();
   const input = { all, paths: [...new Set(all ? change.files : change.changed)].map(normalize), change, files: change.files };
-  const results = await Promise.all(Object.entries(STEPS).map(([name, step]) => timed(name, step, input)));
-  console.log(report(change, all, results));
-  process.exitCode = results.some((r) => r.status === "fail") ? 1 : 0;
+  const steps = await Promise.all(Object.entries(STEPS).map(async ([name, step]) => ({ name, problems: await problemsOf(name, step, input) })));
+  const failed = steps.filter((s) => s.problems.length > 0);
+  for (const { name, problems } of failed) {
+    console.log(`${name}:`);
+    for (const p of problems.slice(0, SHOWN)) console.log(`  ${p.replaceAll("\n", "\n  ")}`);
+    if (problems.length > SHOWN) console.log(`  and ${problems.length - SHOWN} more`);
+  }
+  const scope = all ? "the whole tree" : `${change.changed.length + change.deleted.length} files changed since ${change.base.slice(0, 8)}`;
+  const on = `${change.head.slice(0, 8)}${change.dirty ? " with uncommitted changes" : ""}, ${scope}`;
+  console.log(failed.length === 0 ? `dev/check passed: ${on}` : `dev/check failed (${failed.map((s) => s.name).join(", ")}): ${on}`);
+  process.exitCode = failed.length === 0 ? 0 : 1;
 }
 
 await main();

@@ -14,7 +14,7 @@
 // none), but for a time (s, ms) on GitHub's shared runners, whose load moves
 // it. Each one's output is in .drive.ignore/scenarios/NAME.log.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,12 +63,13 @@ function readList() {
 
 async function scenario({ name, args, minutes }) {
   const log = join(LOGS, `${name}.log`);
-  const start = Date.now();
-  const code = await runDemo([...command(name), ...args], log, minutes);
+  const ups = join(LOGS, `${name}.brains`);
+  writeFileSync(ups, "");
+  const code = await runDemo([...command(name), ...args], log, ups, minutes);
   const problems = [];
   if (code === undefined) problems.push(`ran past its ${minutes} minutes and was ended`);
   else if (code !== 0) problems.push(`exited ${code}`);
-  for (const brain of brainsSince(start)) {
+  for (const brain of brainsIn(ups)) {
     const down = spawnSync("node", ["dev/drive.mjs", "down", "--brain", brain], { cwd: ROOT, encoding: "utf8" });
     if (down.status !== 0) problems.push(`its brain ${brain} didn't go down clean:\n${(down.stdout + down.stderr).trim()}`);
   }
@@ -88,10 +89,10 @@ function command(name) {
 
 // The demo's exit code, or undefined when its timeout ended it. It has a
 // process group of its own, so the timeout ends everything it started.
-function runDemo([cmd, ...args], log, minutes) {
+function runDemo([cmd, ...args], log, ups, minutes) {
   return new Promise((done, fail) => {
     const fd = openSync(log, "w");
-    const env = { ...process.env, NO_COLOR: "1", ...(build === undefined ? {} : { HARNESS_BUILD: build }) };
+    const env = { ...process.env, NO_COLOR: "1", DRIVE_UPS: ups, ...(build === undefined ? {} : { HARNESS_BUILD: build }) };
     const child = spawn(cmd, args, { cwd: ROOT, env, stdio: ["ignore", fd, fd], detached: true });
     closeSync(fd);
     let timedOut = false;
@@ -107,11 +108,8 @@ function runDemo([cmd, ...args], log, minutes) {
   });
 }
 
-// The test brains started since `since` (ms): each wrote its pid when it came up.
-function brainsSince(since) {
-  const dir = join(ROOT, ".drive.ignore");
-  return readdirSync(dir).filter((name) => {
-    const pid = join(dir, name, "pid");
-    return existsSync(pid) && statSync(pid).mtimeMs >= since;
-  });
+// The test brains the demo brought up, by name in `ups`, that it left.
+function brainsIn(ups) {
+  const names = new Set(readFileSync(ups, "utf8").split("\n").filter((name) => name !== ""));
+  return [...names].filter((name) => existsSync(join(ROOT, ".drive.ignore", name, "pid")));
 }

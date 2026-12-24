@@ -9,7 +9,7 @@
 //   node dev/drive.mjs log CHAT [--full]
 //   node dev/drive.mjs act VERB ARG...
 //   node dev/drive.mjs task CHAT|NAME
-//   node dev/drive.mjs get ROUTE [JQ]
+//   node dev/drive.mjs get ROUTE [UNTIL]
 //   node dev/drive.mjs bin EXE
 //   node dev/drive.mjs page [--size WxH[@DPR] | --size phone] [--mic WAV] [--timeout S] [--log FILE] STEP...
 //   node dev/drive.mjs down [--wipe]
@@ -22,6 +22,7 @@
 // `up` builds this clone, uncommitted work and all (dev/build --here: in
 // seconds after a change, and slower to run than a release), or with --build DIR, or
 // HARNESS_BUILD=DIR in its environment (as `dev/scenarios --build` sets it), runs a stored release build (dev/build COMMIT prints one) and its roles/.
+// With DRIVE_UPS=FILE there, as `dev/scenarios` sets it, it adds the brain's name to FILE.
 // `bin EXE` prints where the brain's build keeps EXE (`harness-api`),
 // so a demo runs the build its brain runs rather than naming its directory.
 // It ends the
@@ -82,7 +83,8 @@
 // `done CHAT`, …: crates/brain/examples/act.rs lists them): it prints how
 // the brain took it, and fails if the brain refuses. `task` prints a chat's
 // row of the view as JSON, by its id or its name, and `get` what the face
-// serves at ROUTE (`/view`), once the jq test JQ holds of it if one is given.
+// serves at ROUTE (`/view`), whole: UNTIL is a jq test it waits up to 60 s to
+// hold, not a filter.
 //
 // `page` opens the face in a fresh headless Chromium at 1920x1080 (or a
 // phone: 390x844, touch, twice the pixels), its microphone a tone or, with
@@ -319,6 +321,7 @@ async function up(brain, args) {
   if (before.length > 0 && brain.read("call") === inCall) fail(saidInLog(brain, before));
   if (before.length > 0) console.error(`before this \`up\`, ${saidInLog(brain, before)}`);
   await stop(brain);
+  if (process.env.DRIVE_UPS) fs.appendFileSync(process.env.DRIVE_UPS, `${brain.name}\n`);
   fs.mkdirSync(brain.file("state"), { recursive: true });
   if (build.tab) watchPage(brain, build.tab);
   const log = brain.file("brain.log");
@@ -938,7 +941,7 @@ try {
   else if (command === "down") await down(brain, rest[0] === "--wipe");
   else if (command === "act") console.log(act(brain, ...rest));
   else if (command === "task") console.log(JSON.stringify((await task(brain, rest[0] ?? fail("usage: task CHAT|NAME"))).task));
-  else if (command === "get") console.log(await served(brain, rest[0] ?? fail("usage: get ROUTE [JQ]"), rest[1]));
+  else if (command === "get") console.log(await served(brain, rest[0] ?? fail("usage: get ROUTE [UNTIL]"), rest[1]));
   else if (command === "bin") console.log(bin(brain, rest[0] ?? fail("usage: bin EXE")));
   else if (command === "page") await page(brain, rest);
   else fail(`usage: node dev/drive.mjs up|chat|say|settle|log|act|task|get|bin|page|down [--brain NAME] ... (see the top of dev/drive.mjs)`);
