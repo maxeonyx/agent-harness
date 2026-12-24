@@ -16,8 +16,11 @@ use crate::open::WRITE;
 use crate::page::PAGE_WRITE;
 use crate::render::Values;
 
-/// How many calls one program may make.
+/// How many calls one program may make in any [`CALLS_WITHIN`] ms: one that
+/// loops without end is stopped, and one that waits between may go on for
+/// days.
 pub const CALLS: usize = 1000;
+pub const CALLS_WITHIN: i64 = 3_600_000;
 
 /// How much of what it says its context is shown, in bytes.
 const SHOWN: usize = 16 << 10;

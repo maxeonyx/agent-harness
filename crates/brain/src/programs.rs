@@ -29,7 +29,7 @@ use harness_store::Store;
 use serde_json::Value;
 
 use crate::attempt::Acted;
-use crate::brain::{Brain, Event};
+use crate::brain::{Brain, Event, now};
 
 /// A program's own computing, between two of its calls settling: seconds.
 const LIMITS: Limits = Limits {
@@ -79,6 +79,8 @@ pub struct Running {
     asked: usize,
     /// The calls whose outcomes it has been told.
     told: BTreeSet<usize>,
+    /// Why a call it asked for was not made, which ends it.
+    refused: Option<String>,
     ended: Option<Ended>,
 }
 
@@ -230,6 +232,7 @@ impl Brain {
             stop: Arc::new(AtomicBool::new(false)),
             asked: 0,
             told: BTreeSet::new(),
+            refused: None,
             ended: None,
         };
         match run::program(&self.arguments(record.call.input)) {
@@ -266,6 +269,9 @@ impl Brain {
         };
         match said {
             Said::Ended(mut ended) => {
+                if let Some(why) = program.refused.take() {
+                    ended.value = Err(why);
+                }
                 // One that was stopped may not have caught up.
                 if program.tell.is_some() && program.asked < made && ended.value.is_ok() {
                     ended.value = Err(format!(
@@ -284,7 +290,8 @@ impl Brain {
                 if let Err(why) = self.make_calls(id, first, asked)
                     && let Some(program) = self.programs.get_mut(&id)
                 {
-                    program.ended = Some(Ended::failed(why));
+                    program.refused = Some(why);
+                    program.stop();
                 }
             }
         }
@@ -328,8 +335,11 @@ impl Brain {
             if routes.limb(&tool).is_none() {
                 return Err(open::unrouted(routes, &named, &input.0));
             }
-            if n >= run::CALLS {
-                return Err(format!("it made more than {} calls", run::CALLS));
+            if let Some(nth) = n.checked_sub(run::CALLS) {
+                let made = record.calls.get(nth).and_then(|c| state.call(*c));
+                if made.is_none_or(|c| now().0 - c.made.at.0 < run::CALLS_WITHIN) {
+                    return Err(format!("it made more than {} calls in an hour", run::CALLS));
+                }
             }
             let call = Call {
                 caller: Caller::Program { task, run },

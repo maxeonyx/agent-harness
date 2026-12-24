@@ -64,7 +64,7 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 - Not callable from a program: what ends a turn (`present`, `done`, `abandon`, the compact tools).
 - A `run` waits for the calls written before it in the same response, and later ones wait for it. `present` waits for the calls before it too: one rule, in the core.
 - A program's `wait` ends only on what it names, never on Max's words. `spawn` returns each agent's outcome, stopped told apart from done.
-- A running program can't be handed over with `pass`. One program makes at most 1,000 calls.
+- A running program can't be handed over with `pass`. One program makes at most 1,000 calls in any hour, so one that loops without end is stopped and one that waits between its looks goes on for days.
 
 What a program is, in the code: `Caller::Program` in the core, `crates/script` for the sandbox, `crates/brain/src/programs.rs` for the thread each open run has, `crates/program/src/run.rs` for what agents read. A tool whose definition says what it `returns` is a function in it. In a program `bash` runs with `pipefail`: real models piped a check into `tail` and reported no failures, warned or not.
 
