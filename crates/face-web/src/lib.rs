@@ -107,6 +107,17 @@
 //! relayed to Anthropic's speech-to-text endpoint, the transcript arriving in
 //! the box as editable text.
 //!
+//! **What fills his window goes with his words.** A picture on a chat's page,
+//! or a page an agent built, opens over the chat with the same box under it
+//! (`page/closeup.js`), and what he says is on what was open as each sentence
+//! began (`page/cut.js`, [`looking`]). Text needs none of it: his words
+//! there say which part they mean. A built page is one on `pages.` beside the
+//! face's own name. It runs in a sandboxed frame, of another origin and, by
+//! the document's `Origin-Agent-Cluster`, another process, so it can neither
+//! reach the face nor hold it up. All the face takes from it is
+//! `parent.postMessage({ showing: "4. Move the cache" }, "*")`: what he is on
+//! now, shown and sent as text.
+//!
 //! Transport is std's TCP, plain HTTP on loopback behind a proxy that
 //! terminates TLS ([`serve`]), one static page and the tab's wasm, built
 //! from `harness-face-tab` by this crate's build script; the sockets are
@@ -621,12 +632,14 @@ impl<S: Source> Face<S> {
                     .replace("{build}", &build)
                     .replace("{wasm}", &self.tab_name()?))
             }) {
-                Ok(document) => http::respond(
-                    &mut stream,
-                    "text/html; charset=utf-8",
-                    document.as_bytes(),
-                    Body::Now,
-                ),
+                Ok(document) => {
+                    // A process of its own: a page an agent built, open in a
+                    // frame of it (closeup.js), can be stuck and hold up
+                    // nothing here.
+                    let extra = "Origin-Agent-Cluster: ?1\r\n";
+                    let html = "text/html; charset=utf-8";
+                    http::respond_with(&mut stream, html, document.as_bytes(), Body::Now, extra)
+                }
                 Err(e) => http::refuse(&mut stream, "500 Internal Server Error", &e.to_string()),
             },
             "/page/sw.js" => match self.page_file("sw.js") {

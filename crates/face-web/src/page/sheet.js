@@ -42,7 +42,7 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
-  if (!p) { clearSheet(); return false; }
+  if (!p) { clearSheet(); reopen(sheetEl, t.id); return false; }
   // A row is replaced only when its value is, so the same page is the same object.
   const { task, page } = sheetEl;
   if (task !== t.id || page !== p) {
@@ -54,7 +54,7 @@ export function renderSheet(t) {
       fail(`drawing ${t.name}'s page`, e);
     }
   }
-  reopen(sheetEl);
+  reopen(sheetEl, t.id);
   return !landed.has(shown(t));
 }
 // The page shown no more, once its card has closed.

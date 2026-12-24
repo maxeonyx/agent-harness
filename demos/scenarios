@@ -26,3 +26,5 @@ soak --quick timeout 20
 compaction
 # An agent starts on the directory it was given, as it is then.
 starts
+# What he says over a picture goes to its agent with the picture he was on.
+talk-about

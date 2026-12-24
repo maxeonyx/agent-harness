@@ -4,12 +4,14 @@ import { focusBox, toBox } from "./compose.js";
 import { lookAt } from "./cut.js";
 import { sameOn } from "./looking.js";
 
-// ─── A picture of a chat's page, filling the window, to talk about ────────
-// A press on a picture opens it over the chat, with the chat's own reply box
-// and a microphone still under it, and the page's others either side: a
-// swipe, an arrow key or an arrow at the side moves on. What he says there
-// goes to the agent with the picture he was on (cut.js), so moving on is all
-// he does to say which he means.
+// ─── A picture, or a page an agent built, filling the window, to talk about ─
+// A press on a picture of a chat's page opens it over the chat, with the
+// chat's own reply box and a microphone still under it, and the page's others
+// either side: a swipe, an arrow key or an arrow at the side moves on. A
+// press on a link to a page an agent built opens that, by itself. What he
+// says there goes to the agent with the picture he was on, or what the page
+// said it was showing (cut.js), so moving on is all he does to say which he
+// means.
 //
 // The box is never moved in the document, so his words, his caret, a
 // dictation and the phone's keyboard carry on through opening, moving and
@@ -33,26 +35,41 @@ export function closeup(sheet, a) {
   if (view || at < 0) return;
   stepIn = true;
   history.pushState({ ...history.state, look: { task: sheet.task, doc: DOC } }, "");
-  open(sheet, at);
+  open(pictures(sheet), at);
 }
-// Once task `task`'s page is drawn: opens what was, before a reload.
-export function reopen(sheet) {
-  if (!left || !history.state?.look || left.task !== sheet.task) return;
+// A press on a link, in the chat or its page, that asks for no tab of the
+// browser's own.
+panel.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href]");
+  if (view || !a || !built(a) || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  stepIn = true;
+  history.pushState({ ...history.state, look: { task: openId, doc: DOC } }, "");
+  open([{ page: a.href, title: a.textContent.trim() || a.href }], 0);
+});
+// Whether `url` is a page an agent built: they are served beside the harness,
+// at `pages.` where it has its own name. No page of the harness's own origin
+// opens here, since it could do whatever the harness can.
+const built = (url) => url.protocol === "https:" && url.hostname === location.hostname.replace(/^[^.]+/, "pages") && url.origin !== location.origin;
+// Once task `task` is shown, its page in `sheet`: opens what was, before a reload.
+export function reopen(sheet, task) {
+  if (!left || !history.state?.look || left.task !== task || !(left.on?.page || sheet.page)) return;
   const { on } = left, all = pictures(sheet);
   left = null;
+  if (on?.page) return open([on], 0);
   // The page may have changed meanwhile.
   const at = all.findLastIndex((o) => sameOn(o, on)), alike = at < 0 ? all.findIndex((o) => o.picture === on?.picture) : at;
-  if (alike >= 0) open(sheet, alike); else forget();
+  if (alike >= 0) open(all, alike); else forget();
 }
-function open(sheet, at) {
+function open(items, at) {
   const root = el("section", "closeup"), strip = el("div", "strip"), head = el("header");
   const close = el("button", "x"), prev = icon("back", "step prev", "The one before"), next = icon("next", "step next", "The next one");
-  root.setAttribute("aria-label", "Pictures");
+  root.setAttribute("aria-label", items[at].page ? "A page" : "Pictures");
   close.type = "button"; close.title = "Back to the chat"; close.setAttribute("aria-label", close.title);
   close.onclick = closeCloseup; prev.onclick = () => move(-1); next.onclick = () => move(1);
-  head.append(el("span", "nth"), el("span", "title"), close);
-  view = { root, strip, sheet, items: pictures(sheet), at: -1, aim: null, w: 0 };
-  view.panes = view.items.map((o) => pane(o));
+  head.append(...(items[at].page ? [linked(items[at]), el("span", "nth")] : [el("span", "nth"), el("span", "title")]), close);
+  view = { root, strip, items, at: -1, aim: null, w: 0 };
+  view.panes = items.map((o) => o.page ? frame(o) : pane(o));
   strip.append(...view.panes);
   root.append(head, strip, prev, next);
   strip.onscroll = scrolled;
@@ -98,7 +115,7 @@ export function stepped() {
   stepIn = !!look;
   if (!(was || look) || !openId || hashed().task !== openId) return false;
   if (!look) shutCloseup();
-  else if (!view) { left = look; reopen($(".sheet", panel)); }
+  else if (!view) { left = look; reopen($(".sheet", panel), openId); }
   return true;
 }
 
@@ -110,7 +127,7 @@ function show(at) {
   if (was) fit(was);
   for (const p of panes.slice(Math.max(0, at - 1), at + 2)) p.load();
   $(".nth", root).textContent = on.of > 1 ? `${on.nth} of ${on.of}` : "";
-  $(".title", root).textContent = $(".title", root).title = on.alt;
+  if (on.alt) $(".title", root).textContent = $(".title", root).title = on.alt;
   $(".prev", root).hidden = at === 0; $(".next", root).hidden = at === items.length - 1;
   history.replaceState({ ...history.state, look: { ...history.state.look, on } }, "");
   lookAt(on);
@@ -135,6 +152,32 @@ addEventListener("keydown", (e) => {
   const box = e.target.closest?.("input, textarea, [contenteditable]"), by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
   if (by && !box?.value) { e.preventDefault(); move(by); }
   else if (!box && !e.target.closest?.("button") && (e.key.length === 1 || e.key === "Enter")) toBox(e);
+});
+
+// ─── A page an agent built ─────────────────────────────────────────────────
+// Its name, which opens it in a tab of its own.
+function linked(on) {
+  const a = el("a", "title", on.title);
+  a.href = on.page; a.target = "_blank"; a.rel = "noopener"; a.title = "Open it in a tab";
+  return a;
+}
+// It runs as it would in a tab of its own, but can't take this one elsewhere,
+// or open a dialog over it.
+function frame(on) {
+  const p = el("div", "shot page"), f = el("iframe");
+  f.sandbox = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
+  f.title = on.title;
+  p.append(f);
+  return Object.assign(p, { load() { f.src = on.page; } });
+}
+// All the harness takes from it: a few words for what it is showing now, which
+// is what he then talks about.
+addEventListener("message", ({ source, data }) => {
+  const f = view?.panes[view.at].firstChild;
+  if (!f?.contentWindow || source !== f.contentWindow || typeof data?.showing !== "string") return;
+  const { page, title } = view.items[view.at], showing = data.showing.slice(0, 1000).replace(/\s+/g, " ").trim().slice(0, 200);
+  $(".nth", view.root).textContent = showing;
+  lookAt({ page, title, ...(showing ? { showing } : {}) });
 });
 
 // ─── A picture ─────────────────────────────────────────────────────────────

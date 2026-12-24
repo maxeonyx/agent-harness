@@ -26,16 +26,19 @@ import { count, measuresWasm, staged } from "./health.js";
 // alone is no reason to wait: an open card focuses it, and the card, the words
 // in it and his place come back after the reload (`left`, camera.js). A name
 // or a search he is typing would not, so it waits while he is in one. Asked again as each of those can
-// change: as the brain answers, as Max stops typing, and as the page hides.
+// change: as the brain answers, as Max stops typing, and as the page hides. A
+// page an agent built, open before him (closeup.js), would begin again, so it
+// waits on that too, asked again every 10 s.
 let stale = false;
 let typedAt = -Infinity;
 addEventListener("input", () => { typedAt = now(); }, true);
-const typingEnds = waker(reloadIfIdle);
+const askAgain = waker(reloadIfIdle);
 function reloadIfIdle() {
   if (!stale) return;
   const typing = !document.hidden && now() - typedAt < 10_000;
-  typingEnds.set(typing ? typedAt + 10_000 : Infinity);
-  if (!typing && !document.activeElement?.matches("input, [contenteditable]") && !holding() && tab?.settled()) location.reload();
+  const framed = !document.hidden && !!document.querySelector(".closeup iframe");
+  askAgain.set(typing ? typedAt + 10_000 : framed ? now() + 10_000 : Infinity);
+  if (!typing && !document.activeElement?.matches("input, [contenteditable]") && !holding() && !framed && tab?.settled()) location.reload();
 }
 
 // The face's wiring. Read again each time the tab links, since a brain that

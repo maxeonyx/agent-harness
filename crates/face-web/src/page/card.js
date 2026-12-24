@@ -64,7 +64,14 @@ export function hashed() {
 // The browser goes back in its own time: a chat asked for before it has is
 // shown after, or going back would close it.
 let backing = false, afterBack = null;
-export function goBack() { backing = true; history.back(); }
+// The page's own entry before this one, whatever a page he had open in a frame
+// added since.
+export function goBack() {
+  backing = true;
+  if (!window.navigation) return history.back();
+  // Cut short by another move, it has nothing more to do.
+  Promise.allSettled(Object.values(navigation.back()));
+}
 export function closeNode() {
   if (backing) { afterBack = null; return; }
   if (!openId) return;

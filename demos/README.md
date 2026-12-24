@@ -78,6 +78,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | log-crash | an entry that can't be drawn costs only itself | 2 min |
 | context-range | a chat's context read by entry range | 1 min |
 | pages | a chat writes a page, presents it, changes it and presents it again | 1 min |
+| talk-about | he talks through the pictures on a chat's page, moving on in mid-sentence, and what the agent gets | 40 s |
 | page-bottom | a page stays below its chat's last entry, and still while Max reads it | 2 min |
 | themes (`node demos/themes/themes.mjs`) | every theme held to the design's bars, with pictures | 4 min |
 | embedded-get | an agent's embedded images change nothing | 1 min |

@@ -3,10 +3,11 @@
 //!
 //! A part of his words may say so under one key, `on` ([`On`]): a picture of
 //! the chat's page, or a page an agent built, which he opened over the chat to
-//! talk about (`look.js`). The record keeps the part as he sent it. The model's API takes no such key, so what
-//! the agent gets is a line of the harness's before each part that began on
-//! something else than the part before, and the part without it. Words with
-//! nothing open anywhere are given as they always were, to the byte.
+//! talk about (`closeup.js`). The record keeps the part as he sent it. The
+//! model's API takes no such key, so what the agent gets is a line of the
+//! harness's before each part that began on something else than the part
+//! before, and the part without it. Words with nothing open anywhere are given
+//! as they always were, to the byte.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};

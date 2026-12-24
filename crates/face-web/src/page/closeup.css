@@ -12,7 +12,7 @@
   .closeup .nth { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
   .closeup .nth:empty { display: none; }
   .closeup .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .closeup .x { width: 44px; height: 44px; }
+  .closeup .x { width: 44px; height: 44px; margin-left: auto; }
   .closeup .strip { flex: 1; min-height: 0; container-type: size; display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior: contain; }
   .closeup .shot { flex: 0 0 100%; min-width: 0; display: flex; padding: 4px 76px 16px; overflow: hidden; scroll-snap-align: start; scroll-snap-stop: always; }
   .closeup .shot img { display: block; flex: none; margin: auto; max-width: 100%; max-height: calc(100cqh - 20px); cursor: zoom-in; box-shadow: 0 2px 14px rgba(40, 30, 20, .16); user-select: none; -webkit-user-select: none; }
@@ -20,6 +20,10 @@
   .closeup .shot.tall img { max-height: none; margin-block: 0; }
   .closeup .shot.big { padding: 0; overflow: auto; overscroll-behavior: contain; }
   .closeup .shot.big img { max-width: none; max-height: none; margin-block: auto; cursor: zoom-out; }
+  .closeup .shot.page { padding: 0; }
+  .closeup iframe { flex: 1; border: 0; background: white; }
+  .closeup a.title { flex: 0 1 auto; color: inherit; }
+  .closeup a.title + .nth { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .closeup .step { position: absolute; top: calc(50% + 24px); width: 48px; height: 48px; margin-top: -24px; background: var(--white); color: var(--ink); border: 1px solid var(--line); }
   .closeup .step[hidden] { display: none; }
   .closeup .prev { left: 14px; }
