@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The checks to run before pushing to main: format, lint, types and compile,
+// The checks to run before pushing to main: format, lint, types, compile, diagrams,
 // for what the change touches. About a minute at most on a warm clone.
 //
 //   dev/check          what this clone changes against its merge base with
@@ -400,6 +400,26 @@ const STEPS = {
       }
     }
     return [...new Set(problems)];
+  },
+
+  // The mermaid diagrams in docs and doc comments, by mermaid's own parser.
+  async diagrams({ paths }) {
+    const found = paths.filter((f) => /\.(rs|md)$/.test(f) && !isVendored(f)).flatMap((file) => {
+      const text = (readText(file) ?? "").replace(/^[ \t]*\/\/[/!] ?/gm, "");
+      return [...text.matchAll(/^```mermaid\n([^]*?)^```/gm)].map((m) => ({ at: `${file}:${text.slice(0, m.index).split("\n").length}`, source: m[1] }));
+    });
+    if (found.length === 0) return [];
+    install();
+    // Mermaid cleans labels with DOMPurify, which has no methods outside a
+    // browser. Nothing is drawn here, so nothing needs cleaning.
+    const { default: purify } = await import("../node_modules/mermaid/node_modules/dompurify/dist/purify.es.mjs");
+    Object.assign(purify, { addHook() {}, sanitize: (label) => label });
+    const { default: mermaid } = await import("mermaid");
+    const problems = [];
+    for (const { at, source } of found) {
+      await mermaid.parse(source).catch((e) => problems.push(`${at}: this diagram doesn't parse: ${e.message}`));
+    }
+    return problems;
   },
 
   async names({ files }) {
