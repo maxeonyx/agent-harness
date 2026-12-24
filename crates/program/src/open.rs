@@ -204,7 +204,7 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
     definition["input_schema"]["properties"]["path"]["description"] = Value::from(
         match (file, &lines[..]) {
             (Some(_), _) => format!(
-                "A file (`./NAME` for one named as below), or, with or without `harness:` in front:{list}"
+                "A file (`./NAME` for one named as below), or:{list}"
             ),
             (None, [line]) => line.clone(),
             (None, _) => format!("One of:{list}"),
