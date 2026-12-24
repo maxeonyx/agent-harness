@@ -600,7 +600,16 @@ impl Inner {
                     client: format!("{}/{}", self.voice.limb(), self.set),
                     profile: profile.clone(),
                 };
-                cdp::Cdp::keeper(destination.as_deref(), &hello, events)?.0
+                let connected = cdp::Cdp::keeper(destination.as_deref(), &hello, events);
+                let (cdp, _) = connected.map_err(|no| {
+                    if no.answered {
+                        self.lose(|tab| {
+                            format!("The tab `{tab}` is gone, or Max's now. {}", no.why)
+                        });
+                    }
+                    no.why
+                })?;
+                cdp
             }
         });
         self.unlist();
@@ -637,6 +646,15 @@ impl Inner {
         let watched: Vec<_> = lock(&self.watched).keys().cloned().collect();
         self.tell(watched.iter().filter_map(|key| self.target_of(key)));
         Ok(connection)
+    }
+
+    /// Every tab a call holds is gone, which `say` puts in words for each.
+    fn lose(&self, say: impl Fn(&str) -> String) {
+        for held in lock(&self.held).values_mut() {
+            if held.target.is_some() && held.lost.is_none() {
+                held.lost = Some(say(&held.name));
+            }
+        }
     }
 
     /// Forget the browser's tabs, whose connection is gone.
@@ -782,14 +800,7 @@ impl Inner {
                     why: harness_edge::Gone::EdgeClosed,
                 }) = closing
                 {
-                    for held in lock(&self.held).values_mut() {
-                        if held.target.is_some() && held.lost.is_none() {
-                            held.lost = Some(format!(
-                                "Max's Edge restarted; tab `{}` is gone.",
-                                held.name
-                            ));
-                        }
-                    }
+                    self.lose(|tab| format!("Max's Edge restarted; tab `{tab}` is gone."));
                 }
                 None
             }
@@ -1253,8 +1264,7 @@ impl Inner {
         let (id, cancel) = (running.id, running.cancel);
         // When the connection closes it is made again, to see whether the tab
         // is still there: at once for a tab that moved, whose connection was
-        // closed by the move, then less and less often for as long as the
-        // tab may be there.
+        // closed by the move, then less and less often.
         let mut away: Option<Instant> = None;
         let mut again = Instant::now();
         let outcome = loop {
@@ -1339,22 +1349,17 @@ impl Inner {
                     Ok(_) => away = None,
                     Err(e) => {
                         let away = away.get_or_insert_with(Instant::now).elapsed();
-                        // The keeper of Max's Edge keeps its tabs that long.
+                        // The keeper of Max's Edge still has the tab when it can
+                        // be reached again, however long his PC slept, or says
+                        // otherwise; a browser of the limb's own is gone.
                         let keeper = matches!(*lock(&self.reach), Reach::Keeper { .. });
-                        if keeper && away >= harness_edge::RECLAIM {
-                            break report.failed(&format!(
-                                "Max's Edge could not be reached for {} minutes, after which \
-                                 its keeper closes the tab `{name}`: {e}",
-                                away.as_secs() / 60
-                            ));
-                        }
                         if !keeper && away >= Duration::from_secs(4) {
                             break report.failed(&format!(
                                 "The browser went away with the tab `{name}` in it: {e}"
                             ));
                         }
                         again = Instant::now()
-                            + (away / 4).clamp(Duration::from_secs(2), Duration::from_secs(30));
+                            + (away / 4).clamp(Duration::from_secs(2), Duration::from_secs(300));
                     }
                 },
                 None => {}

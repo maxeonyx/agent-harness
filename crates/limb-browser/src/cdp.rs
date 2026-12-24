@@ -96,7 +96,7 @@ impl Cdp {
         destination: Option<&str>,
         hello: &Hello,
         events: impl Fn(Event) + Send + 'static,
-    ) -> Result<(Cdp, String), String> {
+    ) -> Result<(Cdp, String), NoKeeper> {
         let (command, mut connect) = match destination {
             Some(destination) => {
                 let mut ssh = Command::new("ssh");
@@ -125,7 +125,7 @@ impl Cdp {
         else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("`{command}` started with no stdio"));
+            return Err(format!("`{command}` started with no stdio").into());
         };
         // What ssh says on its stderr, kept to say why it ended.
         let said = thread::spawn(move || {
@@ -181,11 +181,14 @@ impl Cdp {
             }
             Ok(Some(Ok(Welcome::Unavailable(why)))) => {
                 ended(link);
-                Err(unavailable(&why, &hello.profile))
+                Err(NoKeeper {
+                    why: unavailable(&why, &hello.profile),
+                    answered: true,
+                })
             }
             Ok(Some(Err(e))) => {
                 ended(link);
-                Err(format!("Max's Edge is not available: {e}"))
+                Err(format!("Max's Edge is not available: {e}").into())
             }
             Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 let stderr = ended(link);
@@ -197,7 +200,8 @@ impl Cdp {
                     } else {
                         format!(": {stderr}")
                     }
-                ))
+                )
+                .into())
             }
             Err(RecvTimeoutError::Timeout) => {
                 ended(link);
@@ -205,7 +209,8 @@ impl Cdp {
                     "Max's Edge is not available: the Edge keeper did not answer `{command}` \
                      within {}s",
                     within.as_secs()
-                ))
+                )
+                .into())
             }
         }
     }
@@ -286,6 +291,23 @@ impl Cdp {
 /// browser can't reach yet: a browser on the Windows host reaches a port
 /// opened in its Linux VM only some hundreds of milliseconds later.
 const REACHES: Duration = Duration::from_secs(3);
+
+/// Why there is no connection to Max's Edge.
+pub struct NoKeeper {
+    pub why: String,
+    /// The keeper itself said so. It has none either then, and so none of the
+    /// tabs it kept.
+    pub answered: bool,
+}
+
+impl From<String> for NoKeeper {
+    fn from(why: String) -> NoKeeper {
+        NoKeeper {
+            why,
+            answered: false,
+        }
+    }
+}
 
 /// Why the keeper has no connection, in words for the agent, naming what
 /// would fix it. `profile` is the one the client asked for.
