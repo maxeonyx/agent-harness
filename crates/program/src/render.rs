@@ -291,7 +291,7 @@ fn brief(
 }
 
 /// Max's words quoted at `at`, verbatim, each under its label with when he
-/// wrote it.
+/// wrote it and what he was answering.
 fn quoted(
     state: &State,
     values: Values,
@@ -302,7 +302,10 @@ fn quoted(
     let mut out = Vec::new();
     for id in quotes {
         let when = (state.said_by(*id, at)).map_or_else(String::new, |at| {
-            format!(", which he wrote{}", on(local, at))
+            let read = |v| Some(values(v));
+            let to = (crate::history::answered(state, &read, *id, at))
+                .map_or_else(String::new, |a| format!(", {a}"));
+            format!(", which he wrote{}{to}", on(local, at))
         });
         out.push(text(&format!(
             "[harness] Max's own words, quoted verbatim (`{}`){when}:",

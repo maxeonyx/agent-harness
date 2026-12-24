@@ -27,7 +27,7 @@ use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
 use harness_core::task::{Origin, Task};
 use harness_core::value::Bytes;
-use harness_core::words::{Place, Saying};
+use harness_core::words::{Place, Saying, SayingId};
 use serde_json::{Value, json};
 
 use crate::letters::{bare, whence};
@@ -53,6 +53,8 @@ const TOOL: usize = 400;
 /// How much of the message Max was answering `context` shows with his
 /// words, from its end: enough to read a "yes" by.
 const ANSWERED: usize = 600;
+/// How much of it heads his words where an agent quotes them: about a line.
+const QUOTED: usize = 160;
 /// How many of the times Max said the same words `context` shows.
 const TIMES: usize = 3;
 
@@ -605,7 +607,8 @@ fn his(state: &State, read: Read, local: Local, labels: &[String]) -> Result<Byt
                     "{} on {}{}",
                     places(state, s),
                     local(s.id.at),
-                    answering(state, read, s).map_or_else(String::new, |a| format!(", {a}"))
+                    (to_here(s).and_then(|to| answering(state, read, to, s.id, ANSWERED)))
+                        .map_or_else(String::new, |a| format!(", {a}"))
                 )
             })
             .collect();
@@ -629,19 +632,53 @@ fn his(state: &State, read: Read, local: Local, labels: &[String]) -> Result<Byt
     }
 }
 
-/// What Max was answering when he said something to a chat of this brain:
-/// the end of the agent's last message before it, and the page it had
-/// presented with it. `None` where he was answering nothing.
-fn answering(state: &State, read: Read, saying: &Saying) -> Option<String> {
+/// The chat of this brain he said it to, if any.
+fn to_here(saying: &Saying) -> Option<TaskId> {
     let here = Source::here();
-    let task = (saying.places.iter())
+    (saying.places.iter())
         .filter(|p| p.thing.source == here)
-        .find_map(|p| state.task(p.thing.name.parse().ok()?))?;
-    let words = saying.id.words;
+        .find_map(|p| p.thing.name.parse().ok())
+}
+
+/// What Max was answering when he said `words` at `at`, on the one line
+/// that heads a quote of them, so that an offhand remark isn't read as a
+/// rule. `None` where he was answering nothing in this brain.
+pub(crate) fn answered(state: &State, read: Read, words: ValueId, at: Timestamp) -> Option<String> {
+    let delivered = (state.deliveries())
+        .find(|d| d.at.at == at && d.delivery.content == Content::Words(words))
+        .map(|d| d.delivery.to);
+    let began = || {
+        (state.tasks())
+            .find(|t| t.created.at == at && t.mandate.text == words)
+            .map(|t| t.id)
+    };
+    let said = answering(
+        state,
+        read,
+        delivered.or_else(began)?,
+        SayingId { at, words },
+        QUOTED,
+    )?;
+    Some(said.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// What Max was answering when he said something to `to`, a chat of this
+/// brain: the last `shown` characters of the agent's last message before
+/// it, and the page it had presented with it. `None` where he was answering
+/// nothing.
+fn answering(
+    state: &State,
+    read: Read,
+    to: TaskId,
+    saying: SayingId,
+    shown: usize,
+) -> Option<String> {
+    let task = state.task(to)?;
+    let words = saying.words;
     let delivery = (state.deliveries())
         .find(|d| {
             d.delivery.to == task.id
-                && d.at.at == saying.id.at
+                && d.at.at == saying.at
                 && d.delivery.content == Content::Words(words)
         })
         .map(|d| d.delivery.id);
@@ -662,7 +699,7 @@ fn answering(state: &State, read: Read, saying: &Saying) -> Option<String> {
     while let Some(id) = next {
         if state.presented(id) && page.is_none() {
             let versions = &state.page(state.page_of(task.id))?.versions;
-            page = versions.iter().rfind(|v| v.at <= saying.id.at);
+            page = versions.iter().rfind(|v| v.at <= saying.at);
         }
         next = match state.compacted(id) {
             Some(compacted) => Some(compacted.from),
@@ -678,7 +715,7 @@ fn answering(state: &State, read: Read, saying: &Saying) -> Option<String> {
         if seen.trim().is_empty() {
             continue;
         }
-        let from = seen.chars().count().saturating_sub(ANSWERED);
+        let from = seen.chars().count().saturating_sub(shown);
         let end: String = seen.trim().chars().skip(from).collect();
         let cut = if from > 0 { "…" } else { "" };
         let page = page.map_or_else(String::new, |v| {
