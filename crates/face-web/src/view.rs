@@ -453,9 +453,11 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
         Origin::Resume { from } => ("resume", Some(from)),
         Origin::Aside { from } => ("aside", Some(from)),
     };
+    // Until it tries again, a chat that stood has no trouble: the failure
+    // that stopped it is told by `stuck`, and what moved it on answered it.
     let stood = (t.live())
-        .filter(|l| l.phase == Phase::AwaitingMax)
-        .and_then(|l| l.stuck.as_ref());
+        .and_then(|l| Some((&l.phase, l.stuck.as_ref()?)))
+        .filter(|(_, s)| !s.tried);
     let outcome = match t.outcome() {
         Some(Outcome::Result { .. }) => json!({"kind": "result"}),
         Some(Outcome::Failed { reason }) => json!({"kind": "failed", "reason": reason}),
@@ -520,7 +522,9 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
             trouble(e, t.live().map_or(0, |l| l.failures))
         }),
         // Why it waits for Max, where the harness could not carry it on.
-        "stuck": stood.map(|s| stuck(t, &s.stuck)),
+        "stuck": stood
+            .filter(|(phase, _)| **phase == Phase::AwaitingMax)
+            .map(|(_, s)| stuck(t, &s.stuck)),
         // Max's own words wait unread: Interrupt cuts in for them.
         "unread": t.pending.iter().any(|p| matches!(p, Input::Delivery(id)
             if state.delivery(*id).is_some_and(|d| matches!(d.by, Author::Max)
