@@ -487,8 +487,10 @@ class Contour {
   // its mean, half its most). Between steps it stands against what is there,
   // never part of the way. A step is worth it where it is BEND or more, and
   // the width it saves, over the rows it saves it on, is more than the
-  // step's price: BEND_AREA for each WAIST of C's width where it steps. So
-  // it steps where C is thin, on the side of the step with room to.
+  // step's price: BEND_AREA for each WAIST of C's width where it steps, twice
+  // that where the step beside it goes the other way, since a line that swings
+  // out and back looks worse than one that steps once. So it steps where C is
+  // thin, on the side of the step with room to.
   steps(C, s, side) {
     const { open } = C, K = open ? Math.max(C.K, this.K - s) : C.K;
     if (K + C.bL.length < BEND_ROWS) return null;
@@ -515,7 +517,9 @@ class Contour {
         if (z < least) { least = z; q.at = at; }
         area += m * w[down ? at - 1 : at];
       }
-      q.gain = m * low.w - (m < BEND ? 1e9 : least);
+      const r = runs[j - 2], n = runs[j + 1];
+      const swings = (r && r.d < p.d !== down) || (n && q.d < n.d !== down);
+      q.gain = m * low.w - (m < BEND ? 1e9 : swings ? 2 * least : least);
     };
     for (let j = 1; j < runs.length; j++) price(j);
     // The step worth least goes, until each is worth its price.
@@ -525,7 +529,7 @@ class Contour {
       if (runs[j].gain >= 0) break;
       const [q] = runs.splice(j, 1), p = runs[j - 1];
       p.d = Math.max(p.d, q.d); p.w += q.w; p.to = q.to;
-      price(j - 1); price(j);
+      for (let i = j - 2; i <= j + 1; i++) price(i);
     }
     if (runs.length < 2) return null;
     const all = [];
