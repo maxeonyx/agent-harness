@@ -55,7 +55,7 @@ impl FromStr for EntryId {
 /// Fork, fresh start, shared seed, compaction, resume, edit and going
 /// back, and aside are all a task's head moving to an entry
 /// ([`crate::task::Move`]): to the parent's response (a fork), to a new root
-/// (a fresh start), to a new root, or a fork's latest checkpoint, with the
+/// (a fresh start), to a new root, or, for an agent's fork, what it was forked with, with the
 /// carry of a compaction appended, to a finished task's last entry (a
 /// resume), to an entry it has been at ([`crate::task::Move::Back`]), the
 /// versions of a reply being the branches the tree already holds. Fresh
@@ -332,7 +332,8 @@ pub enum Note {
     Moved { from: EntryId },
     /// The last response stopped short of ending its turn (its output limit,
     /// a provider pause): carry on. A response Max interrupted is quoted
-    /// here too, from [`crate::model_call::Ending::Cut`].
+    /// here too, from [`crate::model_call::Ending::Cut`]. So is what the
+    /// harness says once of its own accord: that Max forked this chat.
     Continue,
     /// The time, and how full the context was at the task's last response:
     /// before the rest of what a request says when it has text to say, so

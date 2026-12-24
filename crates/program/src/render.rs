@@ -6,7 +6,7 @@ use harness_core::call::{self, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Note, Rendered, Role, Root, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::Author;
-use harness_core::id::{CallId, LimbId, Timestamp, ValueId, WORDS};
+use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ValueId, WORDS};
 use harness_core::limb::{Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, Message};
 use harness_core::model_call::{Ending, Stop};
@@ -742,6 +742,18 @@ are then.",
             vec![text(&cut_off(state, values, task))],
         );
     }
+    for fork in untold_forks(state, task) {
+        texts.push(
+            Rendered::Note(Note::Continue),
+            vec![text(&format!(
+                "[harness] Max forked this chat{} as `{}`, for what he wrote there (`{}`). That work is the fork's, \
+and yours is unchanged. You share a directory, and `message` reaches it.",
+                on(now.local, fork.created.at),
+                fork.name,
+                label(fork.mandate.text),
+            ))],
+        );
+    }
     // The clock starts what the harness says; mid-turn, it comes alone
     // only to say the context is nearly full, or a change of effort, which
     // the provider starts only at a message with text in it.
@@ -754,6 +766,46 @@ are then.",
     }
     turn.extend(texts);
     turn
+}
+
+/// The forks Max has made of `task` that its context doesn't say: those made
+/// since the last request on the way to its head, through its compactions, as
+/// a compaction is written from what the context before it said.
+fn untold_forks<'a>(state: &'a State, task: &Task) -> Vec<&'a Task> {
+    let up = |at: &EntryId| match state.compacted(*at) {
+        Some(compacted) => Some(compacted.from),
+        None => state.entry(*at)?.parent(),
+    };
+    let told = std::iter::successors(task.head(), up)
+        .find_map(|at| state.request(at))
+        .map(|request| request.sent.seq);
+    let theirs = |t: &&Task| t.by.is_none() && t.origin == Origin::Fork { from: task.id };
+    let mut forks: Vec<&Task> = (state.tasks().filter(theirs))
+        .filter(|fork| Some(fork.created.seq) > told)
+        .collect();
+    forks.sort_by_key(|fork| fork.created.seq);
+    forks
+}
+
+/// What a fork Max made of one of his chats is told of the two, before his
+/// words.
+fn forked_by_max(state: &State, task: &Task, from: TaskId, given: &str, carried: bool) -> String {
+    let source = state.task(from);
+    let name = source.map_or("another chat", |s| s.name.as_str());
+    if carried {
+        return format!(
+            "[harness] Max forked this chat{given} from `{name}`, which is another of his chats, with its own work."
+        );
+    }
+    let running = source.and_then(|s| crate::carry::running(state, s));
+    format!(
+        "[harness] Max forked this chat{given} as `{}`, and you are the fork. Everything above is `{name}`'s, which \
+carries on with what it was doing: don't do that work too. What it started stays its own: its agents, its background \
+work{} and its calls still running. Their results won't come to you. Its page is its own, and you have none yet. You \
+share its directory, so files may change under you. `message` reaches it.",
+        task.name,
+        running.map(|r| format!(" ({r})")).unwrap_or_default(),
+    )
 }
 
 /// What the harness says after a response that stopped short of ending its
@@ -872,6 +924,13 @@ pub(crate) fn mandated(
     // Max's words are a block of their own after the harness's framing,
     // so a face shows them as he wrote them.
     let (words, at) = (task.mandate.text, task.created.at);
+    if let (Origin::Fork { from }, Scope::Max) = (&task.origin, task.scope) {
+        return vec![
+            text(&forked_by_max(state, task, *from, &given, carried)),
+            text(&wrote(state, words, at, &given)),
+            text(&said(values, words)),
+        ];
+    }
     let framing = match (task.origin.clone(), task.scope) {
         (Origin::Resume { .. }, Scope::Max)
             if task.by.is_none() && state.script(words, at).is_none() =>
@@ -1502,14 +1561,15 @@ fn elsewhere(state: &State, values: Values, task: &Task, call: CallId) -> String
         unreachable!("a response's call answers a tool use")
     };
     let tool = record.call.tool.as_str();
-    let said = if tool == crate::meta::SPAWN {
+    let said = if tool == crate::meta::SPAWN && task.by.is_some() {
         let names = crate::meta::names(&values(record.call.input));
         format!("Started {}.", names.join(", "))
     } else {
-        let parent = state
-            .owner(task.id)
-            .and_then(|o| state.task(o))
-            .map_or("the agent you were forked from", |o| o.name.as_str());
+        let parent = match task.origin {
+            Origin::Fork { from } => state.task(from),
+            _ => state.owner(task.id).and_then(|o| state.task(o)),
+        };
+        let parent = parent.map_or("the agent you were forked from", |p| p.name.as_str());
         format!(
             "Not run by you: `{parent}` made this call, and its result went to `{parent}` only, so it is not in your copy of the context."
         )

@@ -3,6 +3,10 @@
     #panel { --r: 14px; }
     /* Too narrow for the build beside the usage, model and effort. */
     .compose .dock .build { display: none; }
+    /* What a fork costs is a small line under its word: beside it, there is
+       no room. */
+    .compose .fork { line-height: 1; padding-block: 0; }
+    .compose .fork .cost { display: block; margin: .1em 0 0; font-size: 10.5px; }
     /* What went wrong takes a line of its own, over the bar. */
     .compose .row2:has(.status.bad) { flex-wrap: wrap; }
     .compose .row2:has(.status.bad) > .dock, .compose .row2:has(.status.bad) > .tune { min-height: 28px; }

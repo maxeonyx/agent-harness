@@ -700,6 +700,7 @@ fn answering(
     // The entry he had last been shown: what the request that read his words
     // answers on, or the chat's head where none has yet. What began the
     // chat answers what it continues, if anything.
+    let start = || state.legs(task.id)?.legs.front()?.first;
     let mut next = match (delivery, &task.origin) {
         (Some(id), _) => (state.model_calls())
             .find(|(_, m)| {
@@ -707,7 +708,8 @@ fn answering(
             })
             .map(|(_, m)| m.call.base)
             .or(task.head()),
-        (None, Origin::Resume { from } | Origin::Aside { from }) => state.task(*from)?.head(),
+        (None, Origin::Resume { .. } | Origin::Aside { .. }) => start(),
+        (None, Origin::Fork { .. }) if task.by.is_none() => start(),
         (None, _) => None,
     };
     let mut page = None;

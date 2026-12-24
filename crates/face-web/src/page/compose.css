@@ -74,11 +74,15 @@
   .compose .dock:empty { display: none; }
   .compose .row2:not(:has(:not(:empty))) { display: none; }
   .compose .status { flex: 1 1 0; min-width: 0; align-self: center; padding: 0 .9em; font-size: 12px; color: var(--red); }
+  .compose .status:empty { padding: 0; }
   .compose .status.bad { flex-basis: 9em; }
   .compose .picks { display: inline-flex; align-items: center; gap: .3em; min-width: 0; padding-left: .45em; }
   .compose .picks:empty { display: none; }
   .compose .pick { font: 12.5px var(--sans); color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 999px; padding: .25em .6em; max-width: 16em; outline: 0; cursor: pointer; }
   .compose .pick:hover, .compose .pick:focus { border-color: var(--line); color: var(--ink); }
+  .compose .pick:disabled { opacity: .45; border-color: transparent; color: var(--muted); cursor: default; }
+  .compose .fork { white-space: nowrap; }
+  .compose .fork .cost { margin-left: .5em; color: var(--muted); }
   /* A new chat's roles, a tap each, wrapping onto more lines as they need. */
   .compose .row2:has(.role) { flex-wrap: wrap; }
   .compose .picks:has(.role) { flex: 1 1 22em; flex-wrap: wrap; padding: .2em .45em; }

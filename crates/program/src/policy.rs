@@ -224,16 +224,18 @@ pub fn rooted(resource: &ResourceKey) -> bool {
     resource.kind() == "role" || resource.kind() == "instructions"
 }
 
-/// Whether `task` works from the context it was forked with: it began as a
-/// fork, or resumes a task that did, and has not started from a new root
-/// since.
+/// Whether `task` works from the context it was forked with: it began as an
+/// agent's fork, or resumes a task that did, and has not started from a new
+/// root since. A fork Max makes is a chat like any other, which may live for
+/// weeks: what it was forked with is its past, and it compacts clean.
 pub fn forked(state: &State, task: &Task) -> bool {
     let start = task.context().and_then(|c| state.entry(c.start));
     if matches!(start, Some(Entry::Root(_))) {
         return false;
     }
     match task.origin {
-        Origin::Fork { .. } | Origin::Aside { .. } => true,
+        Origin::Fork { .. } => task.by.is_some(),
+        Origin::Aside { .. } => true,
         Origin::Resume { from } => state.task(from).is_some_and(|t| forked(state, t)),
         Origin::Fresh { .. } => false,
     }

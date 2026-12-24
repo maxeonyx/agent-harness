@@ -5,7 +5,7 @@ import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
 import { hear, renderLog, rootOf, showKeys, unmovable, working } from "./log.js";
 import { halt } from "./actions.js";
-import { newRole, startNew } from "./newchat.js";
+import { newRole, startFork, startNew } from "./newchat.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
 // One box per open node, and one Send. A press with words in the box
@@ -228,8 +228,7 @@ export function renderOthers() {
     };
   });
   // The box holds an edit of one of his messages: say so, and offer to drop it.
-  const row = (view?.drafts || []).find((d) => d.id === mine);
-  const editingMine = !!mine && !!(row?.at || editing.has(mine));
+  const editingMine = !over && editsMine(session);
   // Built again only when what it shows changed: a click reads the draft's
   // words as they are then.
   const key = JSON.stringify([session, editingMine && mine, over, heir?.name, shown.map(({ d, gist, why }) => [d.id, !!d.held, gist, why])]);
@@ -258,6 +257,11 @@ export function renderOthers() {
     others.prepend(bar);
   }
 }
+// Whether the session's draft in the box is an edit of one of his messages.
+const editsMine = (session) => {
+  const mine = draftOf(session);
+  return !!mine && (editing.has(mine) || !!(view?.drafts || []).find((d) => d.id === mine)?.at);
+};
 // The button that moves draft `d`'s words into the draft of `session`.
 function useIn(d, session, label, then = () => {}) {
   const use = el("button", "btn", label);
@@ -468,6 +472,12 @@ export function buildCompose(id) {
     press();
   });
   box.addEventListener("input", onInput);
+  if (t?.mode === "user-facing") {
+    const fork = el("button", "pick fork", "Fork"); fork.type = "button"; fork.hidden = true;
+    fork.onpointerdown = (e) => e.preventDefault();
+    fork.onclick = pressFork;
+    $(".picks", compose).append(fork);
+  }
   renderParts();
   keepEnd();
   renderOthers();
@@ -506,8 +516,8 @@ export function renderTune(t) {
   if (pill.dataset.key === key) return;
   pill.dataset.key = key;
   const rereads = { model: warm, effort: now.keeps ? 0 : warm };
-  const pick = (list, chosen, name, field) => {
-    const b = el("button", "pick", name(chosen)); b.type = "button";
+  const pick = (list, chosen, name, field, shows = name(chosen)) => {
+    const b = el("button", "pick", shows); b.type = "button";
     const cost = rereads[field] ? `rereads ${kTokens(warm)}` : "";
     b.onclick = () => menu(b, list.map((v) => ({ v, name: name(v), on: v === chosen, cost: v === chosen ? "" : cost })), (v) => retune(t, now, field, v));
     return b;
@@ -516,7 +526,7 @@ export function renderTune(t) {
   if (!models.includes(now.model)) models.push(now.model);
   pill.title = warm ? `Changing ${now.keeps ? "the model" : "either"} reads the context again without the cache: ${kTokens(warm)} tokens` : "The model and effort its next request runs at";
   pill.replaceChildren(
-    pick(models, now.model, modelName, "model"),
+    pick(models, now.model, modelName, "model", modelName(now.model).replace(/^Claude /, "")),
     pick(view.efforts, now.effort, capital, "effort"),
   );
 }
@@ -605,7 +615,26 @@ export function renderComposeState(t) {
   $(".word", send).textContent = sends ? "Send" : "";
   const tip = locked ? "Changed on another device a moment ago" : sends ? "Send what is staged (Enter)" : saving ? "Saving the draft" : "Stage (Enter)";
   send.title = tip; send.setAttribute("aria-label", tip);
+  renderFork(t, (typed || staged || dictation?.key === key) && !locked);
   renderTune(t);
+}
+// Fork, at the far end from Send: what is in the box, sent to a copy of the
+// chat. With nothing to send it can't be pressed. Once the chat's cache is
+// cold it says what the copy costs to read, which is what a reply would cost,
+// and whichever goes first pays for both.
+function renderFork(t, has) {
+  const fork = $(".fork", compose);
+  if (!fork) return;
+  // A finished chat is continued, and an edit goes back in this one.
+  fork.hidden = isDone(t) || !t.head || editsMine(t.id);
+  fork.disabled = !has;
+  const { until, tokens } = t.tuning.warm ?? {};
+  const cost = until && past(until) ? kTokens(tokens) : "";
+  if (fork.dataset.cost !== cost) {
+    fork.dataset.cost = cost;
+    fork.replaceChildren("Fork", ...(cost ? [el("span", "cost", `rereads ${cost}`)] : []));
+  }
+  fork.title = `Send this to a copy of the chat: a new chat that knows everything this one does, while this one carries on without it${cost ? `. The copy is no longer cached, so it reads ${cost} tokens again` : ""}`;
 }
 // A press while dictating ends the dictation, and stages once its last
 // words are in.
@@ -617,6 +646,19 @@ function press() {
   }
   if (box.value.trim()) return stage();
   if (lockedUntil <= now()) submit();
+}
+// Fork is one press: what is typed goes with what is staged. While dictating
+// it ends the dictation, and goes once its last words are in.
+function pressFork() {
+  const key = box?.dataset.key, t = byId[key];
+  if (!t || isDone(t) || lockedUntil > now()) return;
+  if (dictation?.key === key) {
+    dictation.then = pressFork;
+    return stopDictation();
+  }
+  stage();
+  const blocks = draftContent(key).staged;
+  if (!box.value.trim() && blocks.length) begin(t, blocks, startFork);
 }
 // Only what went wrong is said; what went right shows as itself. What went
 // wrong clears itself on his next edit, or after a while, and reaches the
@@ -671,9 +713,8 @@ async function submit() {
   if (!blocks.length) return;
   const { text, files } = split(blocks);
   if (!t) return startNew(text, files);
+  if (isDone(t)) return begin(t, blocks, resume);
   say("");
-  const continues = isDone(t);
-  if (continues && !text.trim()) return inform("Write something to go with what is attached");
   // An edit of the first message gives the chat a new mandate, which is text.
   const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
   let draft = takeWords(key);
@@ -683,15 +724,7 @@ async function submit() {
     : mandate && files.length ? "the first message takes words, not attachments" : null;
   if (wrong) { returnWords(key, draft, blocks); return say(`Not sent: ${wrong}`, true); }
   // Words to a task Max paused carry it on.
-  const release = t.pause?.by === t.id && !isDone(t) ? [{ Task: [t.id, { Pause: "Off" }] }] : [];
-  const discard = [...(draft ? [{ Draft: [draft, "Discarded"] }] : []), ...release];
-  // A new task whose mandate is these words; the draft goes with them.
-  if (continues) {
-    const why = await resume(t, text, files, discard);
-    if (why) { returnWords(key, draft, blocks); return say(`Not sent: ${why}`, true); }
-    local.delete(draft);
-    return;
-  }
+  const release = t.pause?.by === t.id ? [{ Task: [t.id, { Pause: "Off" }] }] : [];
   const sent = mandate ? text : JSON.stringify(message(blocks)), id = digest(sent);
   let as = null;
   const sending = act((at) => {
@@ -717,6 +750,17 @@ async function submit() {
   renderOthers();
   if (held) return inform(`Not heard: ${held.held}`);
   renderComposeState(t);
+}
+// A task of its own from chat `t`, which `starts` (`resume`, `startFork`), its
+// mandate the words staged in `t`'s box: the draft goes with them.
+async function begin(t, blocks, starts) {
+  const { text, files } = split(blocks);
+  say("");
+  if (!text.trim()) return inform("Write something to go with what is attached");
+  const draft = takeWords(t.id);
+  const why = await starts(t, text, files, draft ? [{ Draft: [draft, "Discarded"] }] : []);
+  if (why) { returnWords(t.id, draft, blocks); return say(`Not sent: ${why}`, true); }
+  local.delete(draft);
 }
 // What is staged leaves the box as it is sent: what Max types while it
 // goes is a draft of its own. The draft it was in is the send's.

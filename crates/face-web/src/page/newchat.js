@@ -78,6 +78,10 @@ export async function startNew(text, files) {
   if (why) { giveBack(NEW, text, files); return say(`Not started: ${why}`, true); }
 }
 
+// A fork of his chat `t`: a new chat that begins knowing what `t` knows now,
+// for what he wrote, in the role, directory and tuning `t` has. `t` goes on.
+export const startFork = (t, text, files, after) => start({ name: nameFrom(text), scope: "Max", origin: { Fork: { from: t.id } } }, text, files, after);
+
 // ─── Finding a chat ────────────────────────────────────────────────────────
 // Ctrl+K, /, or the find button: the chats he may mean are listed under the
 // box, each with what matched, and stay lit on the map while the rest fades.

@@ -537,6 +537,10 @@ pub enum Origin {
     /// tool result does not override the identity Sonnet has from its
     /// parent's context, and user text does; and every fork it ran read its
     /// parent's cache.
+    ///
+    /// Max forks a chat too, from its head as it is then, to have it do
+    /// something else while the first carries on. That fork is a chat of his
+    /// own, in his scope, and lives and ends apart from its source.
     Fork { from: TaskId },
     /// A finished task's last entry, continued with a new mandate. It
     /// inherits what its source had not yet rendered, such as Max's edits

@@ -111,7 +111,6 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 ## Provider and cache
 
 - **An unreadable `tool_use` id** becomes an empty string (`tool_uses` in `provider/src/response.rs`) rather than an error.
-- **`crates/core` says a fork compacts onto its "latest checkpoint"** (`context.rs`, `lib.rs`). It is the one it was forked with (`program::policy::checkpoint`): put the words right with the next change to core.
 - **Unmeasured provider questions:** what a cut request costs (six cost less than three full ones, 15 Dec, so stop and interrupt cut; its usage isn't recorded); whether the previous assistant turn is charged as a write; TTL behaviour and whether expiry is observable; which tool-array changes keep the prefix ("is it ever possible to change anything about tools _without_ involving the cached prefix"); late system-section changes; whether a smaller model can read a larger one's prefix, at 0.1x cost.
 - **Dictation recognition hints.** The speech endpoint takes `x-config-keyterms` (comma-separated, at most 1024 characters), which could carry project words like "limb" and "brain".
 - **Agent-run tuning.** Tunables as settings with recorded outcomes, so a background agent could tune them by A/B test, compaction instructions included (Max, 2026-08).

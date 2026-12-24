@@ -3304,11 +3304,17 @@ impl State {
             .or_else(|| self.showing.filter(before).map(|_| t.since))
     }
 
-    /// The task whose page `task` works on: its nearest ancestor that is
-    /// not a fork, since a fork is its source doing a step.
+    /// The task whose page `task` works on: its nearest ancestor that no
+    /// agent forked, since a fork an agent makes is its source doing a step.
+    /// One Max makes is a chat of its own, with its own page.
     pub fn page_of(&self, task: TaskId) -> TaskId {
         let mut at = task;
-        while let Some(Origin::Fork { from }) = self.tasks.get(&at).map(|t| &t.origin) {
+        while let Some(Task {
+            origin: Origin::Fork { from },
+            by: Some(_),
+            ..
+        }) = self.tasks.get(&at)
+        {
             if !self.tasks.contains_key(from) {
                 break;
             }
