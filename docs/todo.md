@@ -9,6 +9,7 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 ## Substrate (S1)
 
 - **What the next substrate has to do.** Storage, folding, collection and replication are Dalkaline's, early in 2027 ([fast-page.md](fast-page.md#dalkaline)), so nothing is built on today's. What Max wants of them: "we should deliver snapshots, not just event streams [...] otherwise it gets really, like, really expensive"; and of retention, "what do we keep, for how long, and especially why. 'keep everything' is an option but not an answer." Today every record is kept, and values are never collected (4.7 GB on work).
+- **A hidden tab that links again may overwrite another device's newer draft.** By reading only, not yet made to happen: `stand` in `substrate/src/view.rs` tells it the newest state's number without its rows, so what he types there before they come counts as written having seen them.
 
 ## Tasks (S2)
 
@@ -37,6 +38,7 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 - **Words the importer can't yet tell apart** (`crates/limb-transcripts`). In OpenCode, a program's run from before April 2026 with words of its own each time reads as Max's, and his own opening words typed the same way three times ("hi") are held out, as is a slash command's expansion that opens three sessions. In Claude Code, a message he queued and then withdrew reads as said. `/words` lists what is held out until he says a send was him (`Attributed`), which no page offers.
 - **A change that is undone after an agent was told of it is never told as undone.** `State::stale` says nothing of a resource back at the version the context opened with, so the agent goes on with the change. From reading, not seen; for a role, a file or a skill alike. The fix is in `crates/core`, so batch it.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs`).
+- **Two things said late that nobody hears,** each needing a change to the fold. A call's real outcome, come after it was called unknown and its agent finished and was resumed, is recorded and told to no one (`settle` in `core/src/state.rs`). Another chat's message to a chat Max has marked done, sent while that chat writes its last report, is never read, though its sender was told it would be (`Task::turn_ended` reopens it only for Max's words). Neither is in the work brain's records.
 
 ## Roles, agents and limbs (S4)
 
