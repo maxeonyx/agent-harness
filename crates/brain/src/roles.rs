@@ -366,13 +366,15 @@ fn source(file: &File, owner: LimbId) -> Observation {
 
 /// The batch that brings the roles up to the role files: each role that
 /// is new or says something else, as a new version, with the change to
-/// what its agents hold of it. Ids are kept by name from `current`; a new role's is its fact's
+/// what its agents hold of it, and each whose file is gone, as gone (`gone`
+/// says which are already). Ids are kept by name from `current`; a new role's is its fact's
 /// event at `at`, the record the batch is said in. `owner` is the brain's
 /// limb, whose resources the roles are; the tool sets the roles name are
 /// of the kinds the limbs `offered`. Refused as [`refused`] says.
 pub fn batch<'a>(
     files: &[File],
     current: &[&Role],
+    gone: impl Fn(&ResourceKey) -> bool,
     offered: impl IntoIterator<Item = &'a Offer>,
     models: &Models,
     owner: LimbId,
@@ -427,10 +429,11 @@ pub fn batch<'a>(
                 .collect(),
             source: Some(source.clone()),
         };
-        if i >= fresh && old == Some(&role) {
+        let back = gone(&source.resource);
+        if i >= fresh && old == Some(&role) && !back {
             continue;
         }
-        if old.and_then(|r| r.source.as_ref()) != Some(&source) {
+        if old.and_then(|r| r.source.as_ref()) != Some(&source) || back {
             changes.push(Fact::Change(Change {
                 resource: source.resource,
                 version: source.version,
@@ -442,6 +445,20 @@ pub fn batch<'a>(
         batch.values.extend([prompt, params]);
         batch.facts.push(Fact::Role(role));
     }
+    let left = (current.iter())
+        .filter(|r| !files.iter().any(|f| f.name == r.name))
+        .filter_map(|r| Some(&r.source.as_ref()?.resource))
+        .filter(|key| matches!(key, ResourceKey::Limb { limb, .. } if *limb == owner))
+        .filter(|key| !gone(key));
+    changes.extend(left.map(|key| {
+        Fact::Change(Change {
+            resource: key.clone(),
+            version: Version::Gone,
+            by: None,
+            content: None,
+            wakes: false,
+        })
+    }));
     batch.facts.extend(changes);
     Ok(batch)
 }

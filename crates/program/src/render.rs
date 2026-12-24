@@ -646,7 +646,7 @@ meanwhile. Go on from here.",
         let in_root = |s: &&Stale| crate::policy::rooted(&s.resource);
         let (rooted, names): (Vec<_>, Vec<_>) = stale.iter().partition(in_root);
         let mut said = Vec::new();
-        if rooted.iter().any(|s| s.resource.kind() == "role") {
+        if (rooted.iter()).any(|s| s.resource.kind() == "role" && s.now != Version::Gone) {
             let had = opened_with(state, values, task).unwrap_or_default();
             let has = (state.role(task.role))
                 .map(|role| self::said(values, role.prompt))

@@ -386,7 +386,19 @@ impl Brain {
             let current: Vec<&harness_core::role::Role> = state.roles().collect();
             let offered = state.limbs().flat_map(|l| &l.offers);
             let at = self.decider.next();
-            roles::batch(&files, &current, offered, &self.models, self.brain, at)
+            let gone = |key: &harness_core::resource::ResourceKey| {
+                (state.resource(key))
+                    .is_some_and(|now| now.version == harness_core::resource::Version::Gone)
+            };
+            roles::batch(
+                &files,
+                &current,
+                gone,
+                offered,
+                &self.models,
+                self.brain,
+                at,
+            )
         });
         let refused = match batch {
             Ok(batch) if batch.facts.is_empty() => return,
@@ -2527,17 +2539,15 @@ fn on_a_machine(state: &State, limb: LimbId) -> Option<(Host, bool)> {
     }
 }
 
-/// The roles an agent in `role` can start: those it names whose every tool
-/// set some limb offers. So one for a browser this machine doesn't have
-/// (`browser:kibra`) is never offered, rather than started without it.
+/// The roles an agent in `role` can start: those it names that can be
+/// started here.
 fn startable<'a>(
     state: &'a State,
     role: &harness_core::role::Role,
 ) -> Vec<&'a harness_core::role::Role> {
-    let offered = |set: &String| state.limbs().any(|l| l.offer(set).is_some());
     (role.starts.iter())
         .filter_map(|id| state.role(*id))
-        .filter(|r| r.tools.iter().all(offered))
+        .filter(|r| policy::startable(state, r))
         .collect()
 }
 

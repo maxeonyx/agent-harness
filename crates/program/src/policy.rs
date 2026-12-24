@@ -6,7 +6,8 @@ use std::time::Duration;
 use harness_core::context::{Entry, EntryId};
 use harness_core::id::{ModelCallId, Timestamp};
 use harness_core::model_call::Ending;
-use harness_core::resource::ResourceKey;
+use harness_core::resource::{ResourceKey, Version};
+use harness_core::role::Role;
 use harness_core::state::{Ended, State};
 use harness_core::task::{Origin, Task};
 
@@ -203,6 +204,18 @@ pub fn ms(d: Duration) -> u64 {
 /// compacted onto its checkpoint has room to work before the next one.
 pub fn keep_at(window: u64) -> u64 {
     limit(window) / 2
+}
+
+/// Whether a fresh agent can work in `role` here: its definition still
+/// stands, and some limb offers its every tool set. So one for a browser
+/// this machine doesn't have (`browser:kibra`) is never offered, rather than
+/// started without it.
+pub fn startable(state: &State, role: &Role) -> bool {
+    let source = role.source.as_ref();
+    let gone = (source.and_then(|s| state.resource(&s.resource)))
+        .is_some_and(|now| now.version == Version::Gone);
+    let offered = |set: &String| state.limbs().any(|l| l.offer(set).is_some());
+    !gone && role.tools.iter().all(offered)
 }
 
 /// Whether a resource is one a root embodies, so only a new root takes up

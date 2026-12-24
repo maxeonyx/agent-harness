@@ -19,7 +19,7 @@ export function buildNew() {
   const picks = $(".picks", compose);
   if (!picks) return;
   // `chat` first: the everyday one.
-  const roles = [...view.roles].sort((a, b) => (b.name === "chat") - (a.name === "chat"));
+  const roles = view.roles.filter((r) => r.startable).sort((a, b) => (b.name === "chat") - (a.name === "chat"));
   const tabs = roles.map((r) => {
     const b = el("button", "pick role", capital(r.name)); b.type = "button"; b.dataset.role = r.name;
     b.onpointerdown = (e) => e.preventDefault();
@@ -40,8 +40,8 @@ export function buildNew() {
   if (can.dictation && !dictation && navigator.userActivation?.isActive !== false) dictate();
 }
 // The role a new chat starts in: the one Max last tapped, or `chat`.
-export const newRole = () => roleNamed(drafts.get("new:role")) || roleNamed("chat") || view.roles[0];
-const roleNamed = (name) => view.roles.find((r) => r.name === name);
+export const newRole = () => roleNamed(drafts.get("new:role")) || roleNamed("chat") || view.roles.find((r) => r.startable);
+const roleNamed = (name) => view.roles.find((r) => r.name === name && r.startable);
 // A name from a mandate: a clause of it, as plain text (no heading, quote or
 // list mark, code ticks, emphasis or link target), at most six words: the
 // first that names no other chat, so chats that start alike are told apart;

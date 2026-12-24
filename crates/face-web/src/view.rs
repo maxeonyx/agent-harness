@@ -179,6 +179,7 @@ pub fn chrome(
                 "model": r.model,
                 "effort": value(r.params).and_then(|p| harness_provider::effort(&p)),
                 "workdir": r.works_in_a_directory(),
+                "startable": harness_program::policy::startable(state, r),
             })
         })
         .collect();
