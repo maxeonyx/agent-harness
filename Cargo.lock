@@ -503,6 +503,7 @@ dependencies = [
  "harness-store",
  "harness-substrate",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tungstenite",

@@ -30,6 +30,7 @@ use crate::render::{
     Turn, Values, asked, briefing, carried, label, mandated, names, on, runs_on, said, text, told,
     told_words, words, wrote,
 };
+use crate::said;
 use crate::settings::SETTINGS;
 
 /// How to pack, for an agent that has not packed yet.
@@ -554,7 +555,7 @@ pub fn told_changed(state: &State, values: Values, call: CallId) -> bool {
     state.call(call).is_some_and(|record| {
         meta::compacts(&record.call.tool)
             && matches!(record.outcome(), Some(Outcome::Completed(output))
-                if history::said(&values(output.model)).starts_with(CHANGED))
+                if said::said(&values(output.model)).starts_with(CHANGED))
     })
 }
 
@@ -750,7 +751,7 @@ fn his(
                 },
                 label(*words),
                 local(*at),
-                opening(&history::said(&values(*words)))
+                opening(&said::said(&values(*words)))
             )
         })
         .collect();

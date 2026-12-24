@@ -419,8 +419,9 @@ impl Brain {
             self.check_limit();
             self.keep_warm();
             // Its last seed, or none, is decided once it has drained.
-            if self.state().shutdown().is_none() {
-                self.seeding.tend(&self.decider);
+            match self.state().shutdown() {
+                None => self.seeding.tend(&self.decider),
+                Some(_) => self.face.index.stop(),
             }
             self.lap("keeping its seed");
             let mut next = match self.inbox.recv_timeout(TICK) {

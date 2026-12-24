@@ -27,13 +27,14 @@ pub fn find(
     Value::Array(
         hits.into_iter()
             .map(|hit| {
+                let snippet = index.snippet(&hit, read);
                 json!({
                     "task": hit.task.to_string(),
                     "entry": hit.entry.map(|e| e.to_string()),
                     "snippet": {
-                        "before": hit.snippet.before,
-                        "match": hit.snippet.matched,
-                        "after": hit.snippet.after,
+                        "before": snippet.before,
+                        "match": snippet.matched,
+                        "after": snippet.after,
                     },
                     "hits": hit.hits,
                 })

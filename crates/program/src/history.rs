@@ -15,7 +15,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use harness_core::context::{Entry, EntryId, Rendered, Role};
 use harness_core::delivery::Content;
@@ -27,13 +28,13 @@ use harness_core::state::State;
 use harness_core::task::{Origin, Task};
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::letters::{bare, whence};
 use crate::meta;
 use crate::open::opener;
 use crate::render::{blocks, label, text};
+use crate::said::said;
 
 /// The tool set's name, as roles hold it.
 pub const SET: &str = "history";
@@ -117,11 +118,28 @@ they were last said at and when, and Max's own words under their labels.",
     }
 }
 
+/// The [`said`] text of values, kept from one launch to the next, where it is
+/// far quicker to read than the values. It is a cache: whatever keeps it
+/// from being read or added to, the values are read instead.
+pub trait Kept: Send + Sync {
+    /// Give `take` every text kept, and return whether that was all of them.
+    fn all(&self, take: &mut dyn FnMut(ValueId, String)) -> bool;
+    /// One value's, if it is there and can be read at once.
+    fn text(&self, value: ValueId) -> Option<String>;
+    /// Keep one more, without waiting for it.
+    fn add(&self, value: ValueId, text: String);
+}
+
 /// Each value's text, [`bare`]; the text as said is read again for the few
 /// that are shown. A value never changes, so it is read for searching once.
 #[derive(Default)]
 pub struct Index {
     texts: Mutex<HashMap<ValueId, Arc<str>>>,
+    kept: Option<Box<dyn Kept>>,
+    /// Whether what was kept has been read into `texts`.
+    loaded: Once,
+    /// Whether [`Index::read_ahead`] is to stop.
+    stopped: AtomicBool,
     /// Held by the agent's search under way ([`find`]).
     searching: Mutex<()>,
 }
@@ -134,7 +152,14 @@ pub struct Hit {
     pub entry: Option<EntryId>,
     /// How many of its entries do.
     pub hits: usize,
-    pub snippet: Snippet,
+    at: Match,
+}
+
+/// The first match in a value.
+struct Match {
+    value: ValueId,
+    /// Its bytes in the value's bare text.
+    at: Range<usize>,
 }
 
 /// The text around a match, on one line.
@@ -263,7 +288,51 @@ fn results(state: &State, entry: EntryId) -> bool {
     })
 }
 
+/// Every value a search may read, those of the newest task first.
+pub fn searched(state: &State) -> Vec<ValueId> {
+    let own = own_entries(state).into_iter().rev();
+    own.flat_map(|(_, entries)| entries.into_iter().rev().map(|(_, value)| value))
+        .chain(state.sayings().into_iter().map(|s| s.id.words))
+        .collect()
+}
+
 impl Index {
+    /// An index that starts from what `kept` has, and adds to it what it reads.
+    pub fn new(kept: impl Kept + 'static) -> Index {
+        Index {
+            kept: Some(Box::new(kept)),
+            ..Index::default()
+        }
+    }
+
+    /// Read what is kept, unless it has been.
+    pub fn load(&self) {
+        self.loaded.call_once(|| {
+            let Some(kept) = &self.kept else {
+                return;
+            };
+            let mut texts = HashMap::new();
+            if kept.all(&mut |value, text| drop(texts.insert(value, bare(&text).into()))) {
+                *self.texts() = texts;
+            }
+        });
+    }
+
+    /// Read `values` now, so that a search need not, until [`Index::stop`].
+    pub fn read_ahead(&self, values: Vec<ValueId>, read: Read) {
+        for value in values {
+            if self.stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            self.text(value, read);
+        }
+    }
+
+    /// Have [`Index::read_ahead`] stop.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
     /// The chats whose own words hold `query`, newest first.
     pub fn chats(&self, tasks: OwnWords, query: &str, read: Read) -> Vec<Hit> {
         let query = bare(query.trim());
@@ -272,17 +341,16 @@ impl Index {
         }
         let mut found = Vec::new();
         for (task, entries) in tasks.into_iter().rev() {
-            let mut hits = entries.iter().filter_map(|&(id, content)| {
-                let at = self.matches(content, &query, read)?;
-                Some((id, content, at))
-            });
-            let Some((entry, content, at)) = hits.next_back() else {
+            let mut hits = entries
+                .iter()
+                .filter_map(|&(id, content)| Some((id, self.matches(content, &query, read)?)));
+            let Some((entry, at)) = hits.next_back() else {
                 continue;
             };
             found.push(Hit {
                 task,
                 entry,
-                snippet: snippet(content, at, read),
+                at,
                 hits: hits.count() + 1,
             });
             if found.len() == LIMIT {
@@ -292,20 +360,39 @@ impl Index {
         found
     }
 
-    /// Where in the bare text of `value` `query`, bare too, first is, if it is
-    /// there.
-    fn matches(&self, value: ValueId, query: &str, read: Read) -> Option<Range<usize>> {
+    /// Where `query`, bare, first is in the bare text of `value`, if it is there.
+    fn matches(&self, value: ValueId, query: &str, read: Read) -> Option<Match> {
         let at = self.text(value, read)?.find(query)?;
-        Some(at..at + query.len())
+        let at = at..at + query.len();
+        Some(Match { value, at })
+    }
+
+    /// The text around what `hit` found, as it was said.
+    pub fn snippet(&self, hit: &Hit, read: Read) -> Snippet {
+        self.around(&hit.at, read)
+    }
+
+    fn around(&self, Match { value, at }: &Match, read: Read) -> Snippet {
+        let kept = self.kept.as_ref().and_then(|kept| kept.text(*value));
+        let text = kept.or_else(|| Some(said(&read(*value)?)));
+        snippet(&text.unwrap_or_default(), at.clone())
+    }
+
+    fn texts(&self) -> MutexGuard<'_, HashMap<ValueId, Arc<str>>> {
+        self.texts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn text(&self, value: ValueId, read: Read) -> Option<Arc<str>> {
-        let texts = || self.texts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(text) = texts().get(&value) {
+        self.load();
+        if let Some(text) = self.texts().get(&value) {
             return Some(text.clone());
         }
-        let text: Arc<str> = bare(&said(&read(value)?)).into();
-        texts().insert(value, text.clone());
+        let said = said(&read(value)?);
+        let text: Arc<str> = bare(&said).into();
+        self.texts().insert(value, text.clone());
+        if let Some(kept) = &self.kept {
+            kept.add(value, said);
+        }
         Some(text)
     }
 }
@@ -315,7 +402,7 @@ struct Found {
     at: Option<Timestamp>,
     /// Who said them where, as one line.
     said: String,
-    snippet: Snippet,
+    words: Match,
 }
 
 /// An agent's `find`: Max's words and the chats that hold `words`, newest
@@ -338,7 +425,7 @@ pub fn find(
     let _searching = index.searching.lock().unwrap_or_else(|e| e.into_inner());
     let mut found: Vec<Found> = (state.sayings().into_iter())
         .filter_map(|saying| {
-            let at = index.matches(saying.id.words, &query, read)?;
+            let words = index.matches(saying.id.words, &query, read)?;
             Some(Found {
                 at: Some(saying.id.at),
                 said: format!(
@@ -346,7 +433,7 @@ pub fn find(
                     label(saying.id.words),
                     places(state, &saying)
                 ),
-                snippet: snippet(saying.id.words, at, read),
+                words,
             })
         })
         .collect();
@@ -370,7 +457,7 @@ pub fn find(
             Found {
                 at,
                 said: format!("{}{places}, {place}", chat(state, hit.task)),
-                snippet: hit.snippet,
+                words: hit.at,
             }
         }));
     }
@@ -386,7 +473,7 @@ pub fn find(
             before,
             matched,
             after,
-        } = f.snippet;
+        } = index.around(&f.words, read);
         said.push_str(&format!(
             "\n\n{when} · {}\n  {before}«{matched}»{after}",
             f.said
@@ -726,32 +813,10 @@ pub(crate) fn cut(s: &str, n: usize) -> String {
     }
 }
 
-/// A value's text: a message's text blocks joined, or, for words that are
-/// not blocks (a mandate Max gave, words said in another tool), the words
-/// themselves.
-pub(crate) fn said(bytes: &[u8]) -> String {
-    /// What of a block is read: a call's input and result can be large.
-    #[derive(Deserialize)]
-    struct Block {
-        #[serde(rename = "type")]
-        kind: String,
-        text: Option<String>,
-    }
-    match serde_json::from_slice::<Vec<Block>>(bytes) {
-        Ok(blocks) => (blocks.into_iter())
-            .filter(|b| b.kind == "text")
-            .filter_map(|b| b.text)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
-    }
-}
-
-/// The text of `value` around a match, which is at the bytes `at` of its
-/// bare text, on one line.
-fn snippet(value: ValueId, at: Range<usize>, read: Read) -> Snippet {
-    let text = read(value).map_or_else(String::new, |bytes| said(&bytes));
-    let at = whence(&text, at);
+/// What of `text` is around a match, which is at the bytes `at` of it bare,
+/// on one line.
+fn snippet(text: &str, at: Range<usize>) -> Snippet {
+    let at = whence(text, at);
     let line = |s: &str| s.replace(char::is_whitespace, " ");
     let (before, after) = (&text[..at.start], &text[at.end..]);
     let from = before

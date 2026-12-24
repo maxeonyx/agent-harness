@@ -6,7 +6,7 @@
 //! [`State::todo`](harness_core::state::State::todo): it sends requests
 //! through the provider, dispatches calls to limbs, runs the calls of its
 //! own tool sets itself, and settles scopes. It reads nothing from disk but
-//! its database, its own executable and the limb's beside it, whose digests
+//! its database, the text of it that is searched ([`texts`]), its own executable and the limb's beside it, whose digests
 //! are the builds it records launching ([`harness_core::build::Launched`]),
 //! the role files on a thread of their own ([`roles`]) (and, given
 //! `--page`, the page's files, for an edit to show on reload), and keeps
@@ -207,6 +207,7 @@ mod process;
 mod programs;
 mod roles;
 mod seeding;
+mod texts;
 mod warming;
 
 use std::io::{ErrorKind, Read};
@@ -226,12 +227,14 @@ use harness_core::id::{Digest, ValueId};
 use harness_core::model_call::Cap;
 use harness_core::role::UnknownEffort;
 use harness_face_web::{Dictation, Face, Feed, Folded, Source, Storing, Wiring};
+use harness_program::history::Index;
 use harness_provider::{Client, Login, Offered, SCRIPTED};
 use harness_store::Store;
 use harness_substrate::{Diverged, Open};
 
 use crate::brain::{Brain, Inbox, Opening};
 use crate::seeding::Seeding;
+use crate::texts::Texts;
 
 /// The values the face shows, read over its own connection to the store.
 struct Values(Mutex<Store>);
@@ -448,18 +451,22 @@ fn yield_the_disk(low: bool) {
             .to_str()
             .and_then(|t| t.parse::<libc::c_int>().ok())
         {
-            disk_priority(tid, low);
+            disk_priority(tid, if low { LOW } else { DEFAULT });
         }
     }
 }
 
-/// Have `thread` (0: this one) read and write at the lowest best-effort
-/// priority while `low`, and at the default otherwise. A disk scheduler
+/// A priority on the disk, as `ioprio_set` takes it: a class, and a level in it.
+const DEFAULT: libc::c_int = 0;
+/// The lowest best-effort one.
+const LOW: libc::c_int = (2 << 13) | 7;
+/// Only while nobody else wants the disk.
+const IDLE: libc::c_int = 3 << 13;
+
+/// Have `thread` (0: this one) read and write at `priority`. A disk scheduler
 /// that has no priorities, such as `none`, ignores it.
-fn disk_priority(thread: libc::c_int, low: bool) {
+fn disk_priority(thread: libc::c_int, priority: libc::c_int) {
     const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
-    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
-    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
     // SAFETY: ioprio_set takes three integers and touches no memory.
     unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, thread, priority) };
 }
@@ -472,7 +479,7 @@ fn yield_this_thread() {
     // SAFETY: setpriority takes three integers and touches no memory. 0 is
     // the calling thread.
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
-    disk_priority(0, true);
+    disk_priority(0, LOW);
 }
 
 /// Return to the OS the memory this process frees, from now on. Opening
@@ -647,7 +654,11 @@ fn run() -> Result<(), Failed> {
     let values = Store::read(&db).map_err(|e| format!("the database opens: {e}"))?;
     let feed = Feed::default();
     let storing = Storing::default();
-    let index = Arc::new(harness_program::history::Index::default());
+    // A check writes nothing beside the database either.
+    let index = Arc::new(match &check {
+        Some(_) => Index::default(),
+        None => Index::new(Texts::beside(&db)),
+    });
     let dictation = Dictation::new(login.clone()).map_err(|e| e.0)?;
     let face = Face::with(
         Values(Mutex::new(values)),
@@ -778,6 +789,7 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
+    texts::read_ahead(&index, &db, decider.state().clone());
     let seeding = {
         let db = db.clone();
         Seeding::new(&decider, move || way_back(&db), seed_every)
