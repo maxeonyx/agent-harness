@@ -4,7 +4,10 @@
 //
 // **A read that gets no answer is asked again beside the first**, after 3 s,
 // and once more after 6 s; the first to answer is the page's. One that fails
-// is asked again at once. A connection can be taken and never answered (WSL's
+// is asked again at once. While others are being answered the network is only
+// slow, and asking again would take of what it has: it waits until none has
+// been for that long, or for four times as long in all, since the page may
+// read on a beat. A connection can be taken and never answered (WSL's
 // from Windows, a phone between networks), and the browser waits half a
 // minute on it, a reload of the page on the same one. No read is given up, so
 // a slow answer still comes, and a slow brain is asked for each at most three
@@ -13,7 +16,8 @@
 // It covers what only reads: the page itself, its files, and whatever its
 // scripts and pictures GET. It is in place from the first visit on. Sockets
 // don't pass through it, and have deadlines of their own (`dial`, tab.js).
-const LATE = [3000, 6000];
+const LATE = [3000, 6000], LATER = Symbol("not answered in time");
+let heard = -Infinity; // when a read was last answered
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
@@ -31,8 +35,10 @@ async function answered(request) {
   const tries = [fetch(request)], again = new Request(request, { cache: "no-store" });
   for (const ms of LATE) {
     // Until one answers, all have failed, or the time is up.
-    const got = await Promise.race([Promise.any(tries).catch(() => null), new Promise((late) => setTimeout(late, ms))]);
-    if (got) return got;
+    let got, waits = 0;
+    do got = await Promise.race([Promise.any(tries).catch(() => null), new Promise((late) => setTimeout(late, ms, LATER))]);
+    while (got === LATER && performance.now() - heard < ms && ++waits < 4);
+    if (got && got !== LATER) { heard = performance.now(); return got; }
     tries.push(fetch(again));
   }
   return Promise.any(tries).catch(() => tries[0]);
@@ -43,7 +49,8 @@ self.addEventListener("notificationclick", (e) => {
   const id = e.notification.data;
   e.waitUntil((async () => {
     const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const tab = tabs.find((c) => c.focused) || tabs[0];
+    // Not a file of its that he opened in a tab: only the page opens chats.
+    const pages = tabs.filter((c) => new URL(c.url).pathname === "/"), tab = pages.find((c) => c.focused) || pages[0];
     if (!tab) return self.clients.openWindow(`/#${id}`);
     await tab.focus();
     tab.postMessage({ open: id });
