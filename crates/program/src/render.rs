@@ -556,6 +556,25 @@ meanwhile. Go on from here.",
         };
         texts.push(Rendered::Note(Note::Continue), vec![text(&said)]);
     }
+    // A call cut off is not among the calls the context shows, so nothing
+    // else would say it never ran.
+    let unfinished = (task.head().and_then(|h| state.response(h)))
+        .and_then(|r| r.ended.as_ref())
+        .is_some_and(|e| {
+            matches!(
+                &e.ending,
+                Ending::Responded {
+                    dropped: Some(_),
+                    ..
+                }
+            )
+        });
+    if unfinished {
+        texts.push(
+            Rendered::Note(Note::Continue),
+            vec![text(&cut_off(state, values, task))],
+        );
+    }
     for pending in &task.pending {
         if let Some(said) = gone.as_ref().and_then(|g| g.instead(state, pending)) {
             let from = match *pending {
@@ -1218,6 +1237,8 @@ cancel it.",
         .map(|t| format!("`{}`", t.name))
         .collect();
     let cut = state.origin(call).and_then(|r| state.interrupted(r));
+    // A held one's limb starts it as it moves.
+    let started = record.dispatched.is_some() || state.held(call);
     let why = match (state.held(call), cut) {
         (true, _) => format!("`{}` runs only in the background", record.call.tool),
         _ if let Some(at) = limit::reached(state, call) => {
@@ -1251,13 +1272,21 @@ as `{}`: its result comes to you when it ends, or `stop` it.",
             let who = (state.call_owner(call).and_then(|t| state.task(t)))
                 .and_then(|t| writers(state, t));
             format!(
-                "{} while this ran",
-                who.as_deref().unwrap_or("You were written to")
+                "{} {}",
+                who.as_deref().unwrap_or("You were written to"),
+                match started {
+                    true => "while this ran",
+                    false => "before this had started",
+                }
             )
         }
     };
+    let goes_on = match started {
+        true => "It keeps running",
+        false => "It has not started, and runs in its turn",
+    };
     format!(
-        "{why}. It keeps running in the background as `{}`. \
+        "{why}. {goes_on} in the background as `{}`. \
 Its result comes to you as a message when it settles.",
         call.label()
     )

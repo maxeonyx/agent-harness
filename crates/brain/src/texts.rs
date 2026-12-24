@@ -136,14 +136,15 @@ impl File {
     }
 
     fn text(&self, value: ValueId) -> rusqlite::Result<Option<String>> {
-        let Some(db) = self.open(Duration::ZERO)? else {
-            return Ok(None);
+        let read = || match self.open(Duration::ZERO)? {
+            Some(db) => db
+                .query_row("SELECT text FROM said WHERE id = ?", [value.0.0], |row| {
+                    row.get(0)
+                })
+                .optional(),
+            None => Ok(None),
         };
-        db.query_row("SELECT text FROM said WHERE id = ?", [value.0.0], |row| {
-            row.get(0)
-        })
-        .optional()
-        .or_else(|why| match why.sqlite_error_code() {
+        read().or_else(|why| match why.sqlite_error_code() {
             // It is being added to.
             Some(ErrorCode::DatabaseBusy) => Ok(None),
             _ => Err(why),

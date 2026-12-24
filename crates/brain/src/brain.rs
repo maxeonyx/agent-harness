@@ -906,8 +906,8 @@ impl Brain {
     /// A new root for the task from its role's current version, its tool
     /// sets as their limbs describe them and the instructions of its working
     /// directory, or of the one it is moving to, with the bytes it names;
-    /// `None` while a limb has not described a set or the directory is not
-    /// ready.
+    /// `None` while a limb has not described a set or tried to make the
+    /// directory ready.
     fn start_of(&self, id: TaskId) -> Option<Result<(TaskStart, Vec<Bytes>), String>> {
         let state = self.state();
         let task = state.task(id)?;
@@ -923,7 +923,8 @@ impl Brain {
             None => Vec::new(),
             Some(w) => match &state.prepared(w.limb, &w.dir)?.prepared {
                 Prepared::Ready { instructions } => instructions.clone(),
-                Prepared::Failed { .. } => return None,
+                // Its files give it nothing, and its tools say why there.
+                Prepared::Failed { .. } => Vec::new(),
             },
         };
         let prompt = String::from_utf8_lossy(&self.value(role.prompt)).into_owned();
@@ -1013,21 +1014,12 @@ impl Brain {
             None => task,
         };
         let window = self.window(task);
-        // Where the directory it works in can no longer be made ready, a
-        // new root there would wait for ever.
-        let stuck = |state: &State| {
-            task.moving.is_none()
-                && state.workdir(task).is_some_and(|w| {
-                    (state.prepared(w.limb, &w.dir))
-                        .is_some_and(|r| matches!(r.prepared, Prepared::Failed { .. }))
-                })
-        };
         let state = self.state();
         // A compaction the build before accepted goes back where the agent's
         // instructions said it would.
         let untold = task.moving.is_none() && carry::untold(state, &|v| self.value(v), task);
         let checkpoint = policy::keeps(state, task, window)
-            .or_else(|| policy::checkpoint(state, task).filter(|_| untold || stuck(state)));
+            .or_else(|| policy::checkpoint(state, task).filter(|_| untold));
         let (onto, values) = match checkpoint {
             Some(at) => (Onto::Checkpoint(at), Vec::new()),
             None => match self.restart(task.id)? {
@@ -1596,8 +1588,15 @@ impl Brain {
         // Only a stopping task's tidy-up turn makes calls while it ends: it
         // can attach and report, but nothing new can start.
         let reports = call.tool == meta::COMPACT_AND_REPORT || call.tool == meta::ATTACH;
+        // Words, or a call's time limit, moved it out of its round before it
+        // was dispatched.
+        let moved = (self.state().call(id)).is_some_and(|c| c.backgrounded.is_some());
         let said = if parent.ends() && !(reports && parent.tidying()) {
             Err(ENDING.to_owned())
+        } else if meta::compacts(&call.tool) && moved {
+            Err("Not compacted: your round moved on before this ran, behind another call of it, so \
+your context is as it was. Compact again when you are ready to."
+                .to_owned())
         } else if meta::compacts(&call.tool) {
             // A compaction happens once its round is over ([`Brain::compact`]).
             // One that moves resolves its directory now, so the limb makes it
@@ -1660,12 +1659,6 @@ Carry on with your next step, or, if your work is done, call `compact_and_report
         } else if call.tool == meta::ATTACH {
             meta::attach(self.state(), &|v| self.value(v), &parent, &input)
         } else if call.tool == meta::WAIT {
-            // Max's words moved it out of its round before it was
-            // dispatched, while its task was paused.
-            let moved = self
-                .state()
-                .call(id)
-                .is_some_and(|c| c.backgrounded.is_some());
             let made = self.state().call(id).expect("a call to dispatch").made.at;
             let ends = match meta::wait_ends(&input, made) {
                 Ok(ends) => ends,
@@ -1717,10 +1710,8 @@ waited on nothing: answer, then {}",
                 words(&telling.said)
             })
         } else if call.tool == meta::STOP {
-            // Moved out of its round, as a wait can be (above), nothing
-            // reads what it would wait for.
-            let waits = matches!(call.caller, Caller::Agent { .. })
-                && (self.state().call(id)).is_some_and(|c| c.backgrounded.is_none());
+            // Moved out of its round, nothing reads what it would wait for.
+            let waits = matches!(call.caller, Caller::Agent { .. }) && !moved;
             match meta::owned(self.state(), &parent, &input) {
                 Ok((target, _)) => {
                     batch.facts.push(Fact::Call(target, CallEvent::Abandon));
@@ -1771,9 +1762,7 @@ waited on nothing: answer, then {}",
                 Err(why) => Err(why),
             }
         } else if call.tool == meta::SPAWN {
-            let chats = matches!(call.caller, Caller::Background { .. })
-                && self.state().faces_max(parent.id);
-            match self.members(id, &parent, &input, chats, &mut batch) {
+            match self.members(id, &parent, &input, false, &mut batch) {
                 // A spawn settles when its scope does.
                 Ok(()) => return self.answer(id, batch),
                 Err(message) => {
@@ -1808,8 +1797,9 @@ waited on nothing: answer, then {}",
     }
 
     /// Start the background work an agent's call `id` asks for, and settle
-    /// it, never sent anywhere itself. What a spawn would create is checked now, so a mistake is the
-    /// agent's to fix rather than a message later.
+    /// it, never sent anywhere itself. A spawn's members are created with it,
+    /// so a fork is of the context that asked for it, whatever its agent does
+    /// next, and a mistake is the agent's to fix rather than a message later.
     fn start(&mut self, id: CallId, started: Started) -> Acted {
         let state = self.state();
         let task = state.call(id).and_then(|c| c.call.caller.task());
@@ -1824,11 +1814,7 @@ waited on nothing: answer, then {}",
                 return Err(ENDING.trim_end_matches('.').to_owned());
             }
             let (call, input) = meta::background_call(state, &parent, id, self.brain, started)?;
-            if call.tool == meta::SPAWN {
-                let facing = state.faces_max(parent.id);
-                let input = render::arguments(&input.0);
-                self.members(made, &parent, &input, facing, &mut Batch::default())?;
-            }
+            let spawns = (call.tool == meta::SPAWN).then(|| render::arguments(&input.0));
             // Sent with the calls written beside it, so its limb runs it in
             // their order.
             let limb = parent.context().and_then(|c| c.binding.limb(&call.tool));
@@ -1842,8 +1828,12 @@ waited on nothing: answer, then {}",
             let tool = open::named(&call, &|_| input.to_vec()).to_owned();
             batch.values.push(input);
             batch.facts.push(Fact::Call(made, CallEvent::Made(call)));
-            if sent {
+            if sent || spawns.is_some() {
                 batch.facts.push(Fact::Call(made, CallEvent::Dispatched));
+            }
+            if let Some(input) = spawns {
+                let facing = state.faces_max(parent.id);
+                self.members(made, &parent, &input, facing, &mut batch)?;
             }
             let label = made.label();
             let finish = match parent.closes() {
@@ -1865,7 +1855,10 @@ you as a message when it settles. {finish}"
                 ),
             }))
         })();
-        let said = said.map_err(|why| format!("Not started: {why}."));
+        let said = said.map_err(|why| {
+            batch = Batch::default();
+            format!("Not started: {why}.")
+        });
         settle(id, said, &mut batch);
         match self.say(batch) {
             Ok(()) => Ok(()),
@@ -1878,6 +1871,15 @@ you as a message when it settles. {finish}"
     fn hand(&self, parent: &Task, input: &[u8], batch: &mut Batch) -> Result<String, String> {
         let state = self.state();
         let (target, why) = meta::owned(state, parent, input)?;
+        // A call of a round starts for the agent that made it, and no other.
+        if (state.call(target)).is_some_and(|c| {
+            c.dispatched.is_none() && matches!(c.call.caller, Caller::Agent { .. })
+        }) {
+            return Err(
+                "it has not started yet, behind another call of its round: `stop` it, or pass it once it runs"
+                    .into(),
+            );
+        }
         if state.call(target).is_some_and(|c| c.routes.is_some()) {
             return Err(
                 "a running program calls with your tools, so it cannot be handed over: `wait` for it, or `stop` it"
