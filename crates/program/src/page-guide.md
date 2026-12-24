@@ -16,7 +16,7 @@ Before you present, read it as him. Where he would say "what's that?", "why are 
 - Headings, all drawn alike: each states a fact or names what he answers under it, never a label like "Summary". Bold for the few words he must read first.
 - A picture: `read` the image, or take the screenshot, then cite that call's label alone in a paragraph: `![what it shows](call:3fa2c1)`. Several in one paragraph share rows, small, for glancing at: one he is to comment on gets a paragraph of its own, under its number and title.
 - Detail in a fold after the sentence it backs, its summary saying what is inside: `<details><summary>The 8.2 s stop, call by call</summary>` … `</details>`. Folds don't nest.
-- A task you started: `[its words](task:<id>)`. A link out: a normal markdown link.
+- A task you started: `[its words](task:<id>)`. A link out: a normal markdown link. One to a page you built at `https://pages.dev.localhost/…` opens over this chat, with his microphone under it. If he is to go through it item by item, make each item clickable, mark the one he is on, and have the page say which it is, so that "yes, because…" reaches you with its item: `parent.postMessage({ showing: "4. Move the cache" }, "*"); parent.focus();`. Give it no answer boxes or yes/no buttons: he says it.
 
 `read` gives the page back, and `page:shown` as he was last shown it. Writing it returns the problems found: fix them, then `present`.
 
