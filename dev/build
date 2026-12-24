@@ -101,7 +101,7 @@ build_lock() { # what
 # wait for, so it takes an agent's share of the CPU, even under `nice`.
 cargo_build() { # clone
     local beside=()
-    if [[ ($1 == "$builder" || $(</proc/self/cgroup) == */harness-nice.slice/*) && -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
+    if [[ ($1 == "$builder" || $(</proc/self/cgroup) == */harness-nice/*) && -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
         beside=(systemd-run --user --scope --quiet --collect --slice=harness.slice)
     fi
     (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && "${beside[@]}" cargo build -q --locked --release --workspace --bins --example act \

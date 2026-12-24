@@ -22,7 +22,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// What the shell between `systemd-run` and the program says once the
@@ -46,15 +46,28 @@ pub struct Scope {
 /// The slice this process runs in under the user manager, with `.slice`,
 /// as its cgroup has it; none outside the user manager's tree.
 pub fn own_slice() -> Option<String> {
-    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
-    let (_, under) = path
-        .split_once(".service/")
-        .filter(|(manager, _)| manager.contains("/user@"))?;
+    let (_, under) = own_cgroup()?;
     under
         .rsplit('/')
         .find(|part| part.ends_with(".slice"))
         .map(str::to_string)
+}
+
+/// The directory the cgroups of the user manager's units are in; none
+/// where this process runs outside its tree.
+pub fn units() -> Option<PathBuf> {
+    let (manager, _) = own_cgroup()?;
+    Some(PathBuf::from(format!("/sys/fs/cgroup{manager}")))
+}
+
+/// This process's cgroup: the user manager's, and the path under it.
+fn own_cgroup() -> Option<(String, String)> {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let (manager, under) = path
+        .split_once(".service/")
+        .filter(|(manager, _)| manager.contains("/user@"))?;
+    Some((format!("{manager}.service"), under.to_string()))
 }
 
 /// Whether a systemd user manager runs this user's units.
