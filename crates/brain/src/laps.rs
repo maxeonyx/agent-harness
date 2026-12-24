@@ -1,8 +1,11 @@
 //! How long each step of the loop takes. Everyone waits for the loop, Max's
 //! page included, so a step that holds it says so in the journal. One that
-//! computed for long is a fault in the harness, and `dev/signals` tells of it
-//! once per kind of step. One that only waited, for the disk or for a turn on
-//! the CPU, may be the machine's doing, so it is only written down.
+//! computed for a second is a fault in the harness, and `dev/signals` tells of
+//! it once per kind of step. A shorter one is only written down: a virtual
+//! machine's clock of what a thread computed counts the time its host gave to
+//! others, and where the guest isn't told of that (WSL), the same work can seem
+//! to take ten times as long. One that only waited, for the disk or for a turn
+//! on the CPU, may be the machine's doing, so it is only written down too.
 //!
 //! One that never ends leaves every agent waiting, so systemd's watchdog
 //! ends a brain that has ended no step for [`HUNG`], and starts it again.
