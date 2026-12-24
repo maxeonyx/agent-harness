@@ -328,10 +328,16 @@ impl Device {
         (n, task)
     }
 
+    /// Max forks the chat `from` for `text`, as the page does: the send's
+    /// time, and the fork.
+    pub fn fork(&mut self, from: TaskId, text: &str) -> (u64, TaskId) {
+        println!("  {}: Max forks {from}: {text:?}", self.name);
+        self.from(Origin::Fork { from }, name_from(text, &self.names()), text)
+    }
+
     /// Max continues the finished task `from` with `text`, as the page does
     /// a finished chat: a resume of it in his scope.
     pub fn resume(&mut self, from: TaskId, text: &str) -> (u64, TaskId) {
-        let task = TaskId(self.tab.next().event(0));
         let name = (self.rows().into_values())
             .find_map(|row| match row {
                 RowValue::Task(t) if t["id"] == from.to_string() => {
@@ -340,8 +346,14 @@ impl Device {
                 _ => None,
             })
             .expect("a task its view shows");
-        let mandate = Bytes::from(text.to_string());
         println!("  {}: Max continues {from}: {text:?}", self.name);
+        self.from(Origin::Resume { from }, name, text)
+    }
+
+    /// A chat that begins at `origin`, another task's context.
+    fn from(&mut self, origin: Origin, name: String, text: &str) -> (u64, TaskId) {
+        let task = TaskId(self.tab.next().event(0));
+        let mandate = Bytes::from(text.to_string());
         let n = self.say(Batch {
             values: vec![mandate.clone()],
             facts: vec![Fact::Task(
@@ -350,7 +362,7 @@ impl Device {
                     name,
                     by: None,
                     scope: Scope::Max,
-                    origin: Origin::Resume { from },
+                    origin,
                     mode: Mode::UserFacing,
                     mandate: Mandate {
                         text: mandate.id(),

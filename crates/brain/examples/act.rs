@@ -23,6 +23,8 @@
 //! act PORT continue TASK TEXT
 //!                         Continue the finished task TASK with TEXT, as
 //!                         the page continues a finished chat
+//! act PORT fork CHAT TEXT Fork the chat CHAT for TEXT, as the page's Fork
+//!                         does
 //! act PORT halt CHAT      Stop the chat CHAT: what it is doing is cut off,
 //!                         and it waits for his next act on it
 //! act PORT interrupt CHAT Have the chat CHAT hear his unread words now: its
@@ -67,7 +69,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT rename TASK NAME | act PORT effort TASK LEVEL | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO [--because WHY]"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT fork CHAT TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT rename TASK NAME | act PORT effort TASK LEVEL | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO [--because WHY]"
         );
         exit(2)
     };
@@ -102,12 +104,15 @@ fn main() {
         let Ok(chat) = chat.parse() else { usage() };
         tab.pump_until(|d| d.tab.view().is_some());
         tab.notice(chat, from, text)
-    } else if let [_, resume, from, text] = &args[..]
-        && resume == "continue"
+    } else if let [_, word, from, text] = &args[..]
+        && (word == "continue" || word == "fork")
     {
         let Ok(from) = from.parse() else { usage() };
         tab.pump_until(|d| d.tab.view().is_some());
-        let (n, task) = tab.resume(from, text);
+        let (n, task) = match word.as_str() {
+            "fork" => tab.fork(from, text),
+            _ => tab.resume(from, text),
+        };
         started = Some(task);
         n
     } else if let [_, back, chat, entry] = &args[..]

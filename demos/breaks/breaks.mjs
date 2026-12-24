@@ -7,16 +7,18 @@
 //
 // Each seed decides what a small tree of scripted agents does (spawns, waits,
 // messages, commands, programs, compactions, resumes, moves of directory),
-// what Max does (writes, interrupts, stops, pauses), and what the world does
+// what Max does (writes, interrupts, stops, pauses, forks), and what the world does
 // meanwhile, over the first `--for` seconds (20): the brain, its limb or both
 // killed, asked to stop, frozen or moved onto another build; the link cut or
-// hung; a power cut; an hour's sleep; the clock turned back; the disk full,
+// hung; a power cut; an hour's sleep, or nearly; the clock turned back; the disk full,
 // failing or slow; the model refusing, slow, rate limited or cut off mid-reply.
 // Then it waits until all has come to rest and checks:
 //
 // - every agent has finished or waits for Max, and every call has settled;
 // - each command ran at most once, and did run if its call says so;
 // - every message was heard once, and all Max wrote is there;
+// - one press of Fork made one fork, and its source was told of it once;
+// - a context was read again to keep it cached only while it was;
 // - the records fold to the state the brain had, and the database is sound;
 // - no process, scope or mark is left, and nothing panicked.
 //
@@ -184,12 +186,13 @@ function plan(seed, ledger, dirs) {
   const chats = r.int(1, 2);
   for (let i = 0; i < chats; i++) events.push({ at: i ? at() : 0, what: "chat", words: `Max ${s.token("X")}.\n${s.script(0, r.int(2, 5))}`, dir: r.pick(dirs) });
   for (let i = r.int(1, 5); i > 0; i--) events.push({ at: at(), what: "say", chat: r.int(0, chats - 1), words: r.chance(0.2) ? `Max ${s.token("X")}.\n${s.ends()}` : `Max ${s.token("X")}.\n${r.chance(0.6) ? s.bash() + "\n" : ""}${s.script(0, r.int(0, 2))}` });
+  for (let i = r.int(0, 2); i > 0; i--) events.push({ at: at(), what: "fork", chat: r.int(0, chats - 1), words: `Max ${s.token("X")}.\n${s.script(1, r.int(0, 2))}` });
   for (let i = r.int(0, 3); i > 0; i--) events.push({ at: at(), what: r.pick(["interrupt", "halt", "pause", "stopcall", "stopcall", "unsend", "abandon"]), chat: r.int(0, chats - 1), for: r.int(500, 5000), of: r.int(0, 9) });
   for (let i = r.int(2, 9); i > 0; i--) events.push({
     // At a moment, or as something happens in the brain: so many lines into its log.
     at: at(), ...(r.chance(0.6) ? { line: r.int(30, 300) } : {}), for: r.int(200, 6000), hard: r.chance(0.3), n: r.int(0, 9),
     what: r.of([[4, "kill brain"], [4, "kill limb"], [2, "kill both"], [1, "power cut"], [2, "stop brain"], [1, "stop limb"], [2, "other build"], [1, "candidate"], [3, "cut link"], [2, "hang link"], [3, "lose limb"],
-      [1, "freeze brain"], [1, "freeze limb"], [2, "sleep"], [1, "clock back"], [2, "full disk"], [2, "slow disk"]]),
+      [1, "freeze brain"], [1, "freeze limb"], [2, "sleep"], [2, "nap"], [1, "clock back"], [2, "full disk"], [2, "slow disk"]]),
   });
   events.sort((a, b) => a.at - b.at);
   return events.map((e, i) => ({ i, ...e }));
@@ -308,6 +311,14 @@ async function run(seed, said) {
       note(`${e.i} say to ${chat}: ${got}`);
       if (got === "included") sent.push({ chat, words: e.words });
     },
+    async fork(e) {
+      const chat = chats[e.chat % chats.length];
+      if (!chat) return;
+      const got = await act("fork", chat, e.words);
+      note(`${e.i} fork ${chat}: ${got}`);
+      const id = /^chat (\S+)/.exec(got)?.[1];
+      if (id) { chats.push(id); sent.push({ chat: id, words: e.words, fork: true }); }
+    },
     async interrupt(e) { const c = chats[e.chat % chats.length]; if (c) note(`${e.i} interrupt ${c}: ${await act("interrupt", c)}`); },
     async halt(e) {
       const c = chats[e.chat % chats.length];
@@ -367,6 +378,8 @@ async function run(seed, said) {
     async "freeze brain"(e) { const b = brains(); signal(b, "SIGSTOP"); note(`${e.i} froze the brain for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async "freeze limb"(e) { const b = limbs(); signal(b, "SIGSTOP"); note(`${e.i} froze the limb for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async sleep(e) { const all = processes(); signal(all, "SIGSTOP"); faults({ 0: ahead += 3600_000 }); await sleep(300); signal(all, "SIGCONT"); note(`${e.i} slept an hour`); },
+    // What waits has its context read again, so that it stays cached.
+    async nap(e) { faults({ 0: ahead += 56 * 60_000 }); note(`${e.i} 56 minutes pass`); },
     async "clock back"(e) { faults({ 0: ahead -= e.for * (e.hard ? 5 : 1) }); note(`${e.i} the clock went back ${e.for * (e.hard ? 5 : 1)} ms`); },
     async "full disk"(e) { const long = e.for * (e.hard ? 8 : 1); const errno = e.n % 3 ? 28 : 5; faults({ 1: errno }); note(`${e.i} the disk ${errno === 5 ? "fails" : "is full"} for ${long} ms`); await sleep(long); faults({ 1: 0 }); note(`${e.i} it has room again`); },
     async "slow disk"(e) { faults({ 2: e.hard ? 1500 : 200 }); note(`${e.i} the disk is slow for ${e.for} ms`); await sleep(e.for); faults({ 2: 0 }); },
@@ -421,7 +434,10 @@ async function run(seed, said) {
 
   records(wrong, sent, unsent, fs.readFileSync(ledger, "utf8"), settled);
 
-  const left = processes().filter((p) => ![...brains(), ...limbs(), ...links()].some((q) => q.pid === p.pid));
+  const others = () => processes().filter((p) => ![...brains(), ...limbs(), ...links()].some((q) => q.pid === p.pid));
+  // The limb asks after the keyring now and then, for 5 s at most.
+  const left = others();
+  if (left.length) { await sleep(6000); const still = others(); left.splice(0, left.length, ...left.filter((p) => still.some((q) => q.pid === p.pid))); }
   if (settled && left.length) wrong.push(...left.map((p) => `left running: ${p.pid} ${p.args.slice(0, 200)}`));
   if (limbs().length > 2) wrong.push(`more than one limb: ${limbs().map((l) => l.pid)}`);
   const down = await drive("down");
@@ -447,20 +463,22 @@ function records(wrong, sent, unsent, ledger, settled) {
   const me = db.prepare("SELECT replica FROM meta").get().replica;
   const calls = new Map(), deliveries = new Map(), requests = new Map();
   const refused = [], back = new Set(), halted = new Set(); // A chat Max stopped, or that waits for him because it could not go on, hears nothing until he writes, and an agent stopped, failed or out of time nothing more.
-  const all = db.prepare("SELECT replica, n, record FROM record ORDER BY n").all().map((r) => ({ replica: r.replica, n: r.n, what: JSON.parse(r.record).what }));
+  const all = db.prepare("SELECT replica, n, record FROM record ORDER BY n").all().map((r) => ({ replica: r.replica, n: r.n, clock: JSON.parse(r.record).clock, what: JSON.parse(r.record).what }));
   const by = new Map(all.map((r) => [`${r.replica}.${r.n}`, r]));
-  const facts = [];
+  const facts = [], forks = new Map();
   for (const r of all.filter((r) => r.replica === me)) {
-    if (r.what.Said) facts.push(...r.what.Said.facts.map((f, i) => ({ f, id: `${me}.${r.n}.${i}` })));
+    if (r.what.Said) facts.push(...r.what.Said.facts.map((f, i) => ({ f, id: `${me}.${r.n}.${i}`, clock: r.clock })));
     else if (r.what.Included) {
       const of = r.what.Included.of ?? r.what.Included.record ?? r.what.Included;
       const why = r.what.Included.refused;
       const theirs = by.get(typeof of === "string" ? of : JSON.stringify(of));
       if (why) refused.push(`${JSON.stringify(of)}: ${JSON.stringify(why)}`);
-      else if (theirs?.what.Said) facts.push(...theirs.what.Said.facts.map((f, i) => ({ f, id: `${theirs.replica}.${theirs.n}.${i}` })));
+      else if (theirs?.what.Said) facts.push(...theirs.what.Said.facts.map((f, i) => ({ f, id: `${theirs.replica}.${theirs.n}.${i}`, clock: r.clock })));
     }
   }
-  for (const { f, id } of facts) {
+  for (const { f, id, clock } of facts) {
+    const made = f.Task?.[1].Created;
+    if (made?.origin.Fork && !made.by) forks.set(f.Task[0], { of: made.origin.Fork.from, name: made.name, words: value(made.mandate.text), told: 0 });
     if (f.Call) {
       const [call, e] = f.Call;
       const c = calls.get(call) ?? calls.set(call, { settled: [] }).get(call);
@@ -474,7 +492,13 @@ function records(wrong, sent, unsent, ledger, settled) {
     if (f.Task?.[1].Drain === "Halt" || f.Task?.[1].Drain?.Abandon || f.Task?.[1].Drain?.Fail || f.Task?.[1] === "Expired" || f.Task?.[1].Stuck) halted.add(f.Task[0]);
     if (f.ModelCall) {
       const [q, e] = f.ModelCall;
-      if (e.Sent) requests.set(q, { sent: e.Sent });
+      if (e.Sent) requests.set(q, { sent: e.Sent, read: clock });
+      if (e.Refreshed) {
+        const q1 = requests.get(q), age = (clock - q1.read) / 60_000;
+        if (!(age >= 55 && age < 60)) wrong.push(`read again to stay cached after ${age.toFixed(1)} min: ${q}`);
+        q1.read = clock;
+        wrong.kept = (wrong.kept ?? 0) + 1;
+      }
       if (e.Ended) requests.get(q).ended = e.Ended;
     }
   }
@@ -512,13 +536,18 @@ function records(wrong, sent, unsent, ledger, settled) {
     s.hears = [...(unanswered.get(`${s.task} ${s.base}`) ?? []), ...(s.renders ?? []).flatMap(({ from }) => from.Delivery ?? [])];
     if (!ended?.ending?.Responded) { unanswered.set(`${s.task} ${s.breakpoints.at(-1)}`, s.hears); continue; }
     for (const id of s.hears) deliveries.get(id)?.heard.push(q);
+    const said = s.appends.map((a) => value(a.content)).join("");
+    for (const f of forks.values()) if (f.of === s.task && said.includes(`Max forked this chat`) && said.includes(`as \`${f.name}\`, for what`)) f.told++;
   }
   for (const [id, d] of deliveries) {
     // One sent back by a safety filter hears again what went.
     if (d.heard.length > 1 && !back.has(d.to)) wrong.push(`heard ${d.heard.length} times: delivery ${id} in ${d.heard}`);
     if (settled && d.heard.length === 0 && !unsent.has(id) && !halted.has(d.to)) wrong.push(`never heard: delivery ${id} to ${d.to ?? d.task}: ${JSON.stringify(d).slice(0, 300)}`);
   }
+  for (const [id, f] of forks) if (f.told > 1 && !back.has(f.of)) wrong.push(`its source was told ${f.told} times: fork ${id}`);
+  wrong.forks = forks.size;
   for (const s of sent) {
+    if (s.fork) { const n = [...forks.values()].filter((f) => f.words === s.words).length; if (n !== 1) wrong.push(`${n} forks from one press: ${s.chat}`); }
     const t = /Max (X\d+)\./.exec(s.words)[1];
     const rows = db.prepare("SELECT count(*) AS n FROM value WHERE instr(bytes, ?) > 0").get(Buffer.from(`Max ${t}.`));
     if (!rows.n) wrong.push(`Max's words are gone: ${t}`);
@@ -536,7 +565,7 @@ for (let seed = Number(first ?? 1); seed < Number(first ?? 1) + Number(count); s
     await drive("down");
     return { wrong: [`${e.stack}\n     It was at:\n${said.slice(-8).join("\n")}`], kinds: new Map(), events: [] };
   });
-  const facts = `${wrong.facts ?? 0} facts, ${wrong.calls ?? 0} commands (${wrong.unknown ?? 0} unknown, ${wrong.late ?? 0} late), ${wrong.requests ?? 0} requests, ${wrong.refused?.length ?? 0} refused`;
+  const facts = `${wrong.facts ?? 0} facts, ${wrong.calls ?? 0} commands (${wrong.unknown ?? 0} unknown, ${wrong.late ?? 0} late), ${wrong.requests ?? 0} requests, ${wrong.refused?.length ?? 0} refused, ${wrong.forks ?? 0} forks, ${wrong.kept ?? 0} kept cached`;
   console.log(`${wrong.length ? "FAIL" : "ok  "} seed ${seed}: ${facts}, ${((Date.now() - started) / 1000).toFixed(0)} s; ${events.filter((e) => !/ (chat|say)$/.test(e)).map((e) => e.split(" ").slice(2).join(" ")).join(", ")}`);
   for (const [k, n] of kinds) signatures.set(k, (signatures.get(k) ?? 0) + n);
   if (wrong.length) {
