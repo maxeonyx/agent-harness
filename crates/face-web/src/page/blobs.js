@@ -71,10 +71,10 @@
 // layer draws, while it returns true: a camera moved there is drawn in the
 // same frame.
 
-// Colours: [fill, edge, icon] per state; the whole blob takes the state's,
-// as base.css names them: Max's turn orange, an agent at work (or its
-// background work) blue, waiting on other agents purple, done green (failed red, an
-// agent's or an abandoned one faint), paused grey, stuck red.
+// Colours: [fill, edge, icon] per state; the whole blob takes the state's:
+// Max's turn orange, an agent at work (or its background work) blue, waiting
+// on other agents purple, done green (failed red, an agent's or an abandoned
+// one faint), paused grey, stuck red.
 import { BOTTOM, CELL, fieldOf, ICON, iconField, ROLE } from "./icons.js";
 
 const C = { ink: [20, 20, 19], paper: [250, 249, 245], yours: [212, 105, 28], working: [58, 109, 176], others: [139, 90, 166],
@@ -934,7 +934,7 @@ export function layer(host, px = 1) {
           if (was || visible(i)) wake();
         },
         hide(on) { const i = boxes.indexOf(h), w = on ? 2 : 1; if (a.WORLD[i] !== w) { a.WORLD[i] = w; wake(); } },
-        set(s2) { sessions[boxes.indexOf(h)] = s2; }, remove() { kept.remove(h); } };
+        remove() { kept.remove(h); } };
       if (count === cap) grow();
       const i = count++;
       boxes[i] = h; sessions[i] = s;

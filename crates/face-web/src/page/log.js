@@ -74,13 +74,19 @@ export function logPlace() {
   if (!s) return null;
   if (s.off !== undefined && s.at) return { id: s.id, at: s.at, off: s.off };
   if (atEnd) return { id: s.id };
+  const { at, top } = atTop(".chunk");
+  return at && { id: s.id, at: at.dataset.entry, off: (at.getBoundingClientRect().top - top) / shrunk() };
+}
+// What `selector` matches of the log at the top of the view, the innermost, and
+// where that top is.
+function atTop(selector) {
   const top = scrollEl.getBoundingClientRect().top;
   let at = null;
-  for (const c of logEl.querySelectorAll(".chunk")) {
+  for (const c of logEl.querySelectorAll(selector)) {
     if (at && !at.contains(c)) break;
     if (c.getBoundingClientRect().bottom > top) at = c;
   }
-  return at && { id: s.id, at: at.dataset.entry, off: (at.getBoundingClientRect().top - top) / shrunk() };
+  return { at, top };
 }
 let back;
 // The open log, for what draws into it: everything drawn is drawn into the
@@ -934,12 +940,7 @@ function drawPast(d, into, entries, i, t, only) {
 // so whatever the change adds or takes away above it, the text under his eyes
 // does not move.
 export function keep(change) {
-  const top = scrollEl.getBoundingClientRect().top;
-  let at = null;
-  for (const c of logEl.querySelectorAll(".chunk, .chunk > *, .compaction > *")) {
-    if (at && !at.contains(c)) break;
-    if (c.getBoundingClientRect().bottom > top) at = c;
-  }
+  const { at } = atTop(".chunk, .chunk > *, .compaction > *");
   const y = at?.getBoundingClientRect().top;
   change();
   const s = logState;

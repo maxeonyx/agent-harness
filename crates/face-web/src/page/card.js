@@ -1,8 +1,8 @@
 import { mount, unmount } from "svelte";
-import { $, el, fail, leafEl, logEl, nextFrame, panel } from "./base.js";
+import { $, el, fail, leafEl, logEl, nextFrame, panel, touch } from "./base.js";
 import { act, can, digest, focusMoved } from "./tab.js";
 import { byId, parentOf, positions, view } from "./map.js";
-import { cam, camFor, cardAsLeft, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { cam, camFor, cardAsLeft, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, heldFrom, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
@@ -143,7 +143,7 @@ async function arrive(flown) {
 // The keys to the reply box, unless he types somewhere else by now: as soon
 // as there is one, with what he typed on his way to it (`early`).
 function takeKeys() {
-  if (matchMedia("(pointer: coarse)").matches || document.activeElement?.matches("input, textarea, [contenteditable]")) return;
+  if (touch() || document.activeElement?.matches("input, textarea, [contenteditable]")) return;
   $(".compose textarea", panel)?.focus({ preventScroll: true });
   if (early && $(".compose textarea", panel)) put(early);
   early = "";
@@ -227,7 +227,7 @@ function takeOff(to, entry, stays) {
   // Opened from the map, the card holds the node where it was on screen; a
   // task made from the open card (a new chat started, a chat continued, an
   // aside) takes the card's place as it is.
-  const at = stays && was ? { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k }
+  const at = stays && was ? heldFrom(r, was)
     : to === NEW ? { x: newPoint.x, y: newPoint.y - 14, sx: newPoint.sx, sy: newPoint.sy - 14 } : heldAt(to);
   setFramed(false);
   $("#empty").hidden = true;

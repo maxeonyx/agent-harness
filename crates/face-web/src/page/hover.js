@@ -134,8 +134,7 @@ function drawTip() {
     else if (old.tagName !== line.tagName || old.className !== line.className || old.textContent !== line.textContent) old.replaceWith(line);
   });
   while (words.children.length > lines.length) words.lastChild.remove();
-  if (t) fillTipActions(t);
-  else fillCallActions(call);
+  fillFoot(t, call);
   tip.hidden = false;
 }
 const BEGAN = { start: "Started", carry: "Compacted", join: "Took in results", version: "Went back" };
@@ -147,38 +146,28 @@ function callOf(n) {
   return calls.find((c) => c.id === w.call)
     || { id: w.call, name: w.name ?? "Background work", tool: null, status: w.running ? "running" : "settled", owner: w.holder };
 }
-// The task it belongs to, its actions, and Open: drawn again only when
-// they change, so an armed action stays armed.
-function fillTipActions(t) {
-  const parent = byId[parentOf(t)], list = actionsOf(t), pinned = !!tipFor.pinned;
-  const key = `${t.id}:${parent?.id}:${parent?.name}:${pinned}:${actionsKey(list)}`;
+// For a task, the one it belongs to, its actions, and Open; for background
+// work, its actions. Drawn again only when they change, so an armed action
+// stays armed.
+function fillFoot(t, call) {
+  const parent = t && byId[parentOf(t)], list = t ? actionsOf(t) : callActionsOf(call), pinned = !!tipFor.pinned;
+  const key = `${(t ?? call).id}:${parent?.id}:${parent?.name}:${pinned}:${actionsKey(list)}`;
   let foot = tip.querySelector(".foot");
   if (foot?.dataset.key === key) return;
   if (!foot) tip.append(foot = el("div", "foot"));
   foot.dataset.key = key;
-  const why = el("div", "why");
-  const report = (text) => { why.textContent = text; };
-  const open = el("button", `open${pinned ? " row" : ""}`, "Open");
-  open.type = "button";
-  open.onclick = () => { hideTip(); go(t.id); };
-  const acts = el("div", "acts");
-  acts.append(...list.map((a) => actionButton(a, pinned, report)), open);
-  const up = parent && el("button", "up", `↑ ${parent.name}`);
-  if (up) { up.type = "button"; up.title = `Open ${parent.name}`; up.onclick = () => { hideTip(); go(parent.id); }; }
-  foot.replaceChildren(...[up, acts, why].filter(Boolean));
-}
-// Background work's actions, drawn again only when they change.
-function fillCallActions(call) {
-  const list = callActionsOf(call), pinned = !!tipFor.pinned;
-  const key = `${call.id}:${pinned}:${actionsKey(list)}`;
-  let foot = tip.querySelector(".foot");
-  if (foot?.dataset.key === key) return;
-  if (!foot) tip.append(foot = el("div", "foot"));
-  foot.dataset.key = key;
-  const why = el("div", "why");
-  const acts = el("div", "acts");
+  const why = el("div", "why"), acts = el("div", "acts");
   acts.append(...list.map((a) => actionButton(a, pinned, (text) => { why.textContent = text; })));
-  foot.replaceChildren(acts, why);
+  const opens = (cls, text, id) => {
+    const b = el("button", cls, text);
+    b.type = "button";
+    b.onclick = () => { hideTip(); go(id); };
+    return b;
+  };
+  if (t) acts.append(opens(`open${pinned ? " row" : ""}`, "Open", t.id));
+  const up = parent && opens("up", `↑ ${parent.name}`, parent.id);
+  if (up) up.title = `Open ${parent.name}`;
+  foot.replaceChildren(...[up, acts, why].filter(Boolean));
 }
 // Beside the node, below it if there is room; pinned, at the pointer.
 function placeTip() {

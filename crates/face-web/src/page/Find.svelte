@@ -6,7 +6,7 @@
 -->
 <script>
   import { onDestroy } from "svelte";
-  import { ICONS, panel, scrollEl } from "./base.js";
+  import { ICONS, panel, scrollEl, touch } from "./base.js";
   import { mark, redrawn, search, show } from "./find.js";
   import { logState } from "./log.js";
 
@@ -65,7 +65,7 @@
   // Closed, the keyboard is back where it was: in the reply box, or the chat.
   function done() {
     close();
-    const box = matchMedia("(pointer: coarse)").matches ? null : panel.querySelector(".compose textarea");
+    const box = touch() ? null : panel.querySelector(".compose textarea");
     (box ?? scrollEl).focus({ preventScroll: true });
   }
 </script>

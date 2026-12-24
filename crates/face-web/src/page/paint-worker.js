@@ -4,6 +4,7 @@
 // painting is kept (IndexedDB, KEEP of them, the least recently used going first) under the build
 // the page's files were served as, so a reload, or a return to a chat, paints nothing; a deploy
 // changes the build, and paintings kept for another build are deleted when this worker starts.
+import { connection, done } from "./kept.js";
 import { faces as faceFiles, load, paintInto, settle, veilFacts } from "./theme.js";
 
 // What a job may read from its painting, by name.
@@ -77,29 +78,22 @@ function face(theme) {
 // Two stores keyed alike: "pictures" ({ blob, derived }) and "used" ({ build, at }), the small one,
 // read whole to find what to delete. A store that fails (no IndexedDB, a full disk) keeps nothing:
 // every job paints, said once on the console.
-const db = BUILD ? open().catch((e) => { warn("db", `Paintings can't be kept, so each is painted every time: ${e}`); return null; }) : null;
-
-function open() {
-  return new Promise((ok, no) => {
-    const r = indexedDB.open("paintings", 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore("pictures"); r.result.createObjectStore("used"); };
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => no(r.error);
-  }).then(async (d) => { await stored(d, "readwrite", prune); return d; });
-}
+const paintings = connection("paintings", (d) => { d.createObjectStore("pictures"); d.createObjectStore("used"); });
+const db = BUILD ? paintings().then(async (d) => { await stored(d, prune); return d; })
+  .catch((e) => { warn("db", `Paintings can't be kept, so each is painted every time: ${e}`); return null; }) : null;
 
 // A transaction over both stores, done once `fn(t)`'s requests are; resolves to what fn returns, as
 // the requests have filled it in.
-async function stored(d, mode, fn) {
-  const t = d.transaction(["pictures", "used"], mode), out = fn(t);
-  await new Promise((ok, no) => { t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error); });
+async function stored(d, fn) {
+  const t = d.transaction(["pictures", "used"], "readwrite"), out = fn(t);
+  await done(t);
   return out;
 }
 
 async function kept(key) {
   const d = await db;
   if (!d) return null;
-  return stored(d, "readwrite", (t) => {
+  return stored(d, (t) => {
     const out = {};
     t.objectStore("pictures").get(key).onsuccess = (e) => {
       out.picture = e.target.result;
@@ -112,7 +106,7 @@ async function kept(key) {
 async function keep(key, picture) {
   const d = await db;
   if (!d) return;
-  await stored(d, "readwrite", (t) => {
+  await stored(d, (t) => {
     t.objectStore("pictures").put(picture, key);
     t.objectStore("used").put({ build: BUILD, at: Date.now() }, key).onsuccess = () => prune(t);
   }).catch((e) => warn("put", `A painting couldn't be kept: ${e}`));

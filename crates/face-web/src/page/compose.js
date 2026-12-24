@@ -1,4 +1,4 @@
-import { $, capital, el, fail, icon, ICONS, kTokens, panel, parse, report, windowSize } from "./base.js";
+import { $, capital, el, fail, icon, ICONS, kTokens, panel, parse, report, touch, windowSize } from "./base.js";
 import { now, past, waker } from "./clock.js";
 import { act, can, dial, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
@@ -204,12 +204,11 @@ export function syncCompose() {
   if (local.has(keyOf(key))) return;
   const c = draftContent(key), parts = $(".parts", compose);
   if (box.value === c.text && parts?.shown === asText(c.staged)) return;
-  fill(c.text); renderParts(); keepEnd();
   // Another device changed the draft: sending waits a moment for Max to
   // see it.
   lockedUntil = now() + 2000;
   unlock.set(lockedUntil);
-  renderComposeState(byId[key]);
+  redraw(key, c.text);
 }
 // The session's other drafts, all of them once it is an agent that has
 // finished and so has no box: words held when the session could not take
@@ -239,7 +238,7 @@ export function renderOthers() {
     card.append(el("span", "said", gist), el("span", "why", why));
     if (over) {
       if (heir) card.append(useIn(d, heir.id, `Take to ${shortName(heir)}`, () => { location.hash = heir.id; }));
-    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { saveNow(session); bound.set(session, d.id); fill(contentOf(d.id).text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
+    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { saveNow(session); bound.set(session, d.id); redraw(session, contentOf(d.id).text); }; card.append(use); }
     else card.append(useIn(d, session, "Use these words"));
     return card;
   }));
@@ -249,7 +248,7 @@ export function renderOthers() {
     const cancel = el("button", "btn", "Cancel edit");
     cancel.onclick = async () => {
       leaving.add(mine); editing.delete(mine); local.delete(mine);
-      fill(""); renderParts(); keepEnd(); renderOthers();
+      redraw(session, "");
       await act({ Draft: [mine, "Discarded"] });
       renderOthers(); syncCompose();
     };
@@ -298,7 +297,7 @@ export async function takeBack(session, delivery, content) {
   const back = blocks.map((b) => JSON.stringify(b));
   const staged = draftContent(session).staged.filter((b) => { const i = back.indexOf(JSON.stringify(b)); return i < 0 || !back.splice(i, 1).length; });
   change(session, { staged });
-  if (box?.dataset.key === session) { renderParts(); keepEnd(); renderComposeState(byId[session]); }
+  redraw(session);
   say(`Take back: ${why}`, true);
 }
 export async function editMessage(session, at, text, files) {
@@ -325,19 +324,15 @@ export async function editMessage(session, at, text, files) {
     local.set(id, { staged, text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
     editing.set(id, at);
     bound.set(session, id);
-    shown(text);
+    redraw(session, text); box.focus();
     const open = [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
     return working(byId[session]) ? [...open, halt(byId[session])] : open;
   }, [value]);
   if (why) {
     local.delete(id); editing.delete(id);
     if (before.bound !== undefined) bound.set(session, before.bound); else bound.delete(session);
-    shown(before.text);
+    redraw(session, before.text); box.focus();
     return say(`Edit: ${why}`, true);
-  }
-  function shown(words) {
-    fill(words); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]);
-    box.focus();
   }
 }
 
@@ -381,8 +376,7 @@ function stage() {
   if (!text.trim()) return;
   const why = change(key, { staged: [...draftContent(key).staged, { type: "text", text }], text: "" });
   if (why) return say(`Not staged: ${why}`, true);
-  fill("");
-  renderParts(); keepEnd(); renderComposeState(byId[key]);
+  redraw(key, "");
 }
 // A staged part out again: words go back into the box, ahead of what is
 // there; anything else is removed.
@@ -391,8 +385,7 @@ function unstage(i) {
   const text = part.type === "text" ? (box.value.trim() ? `${part.text}\n\n${box.value}` : part.text) : box.value;
   const why = change(key, { staged: c.staged.filter((_, j) => j !== i), text });
   if (why) return say(`Not changed: ${why}`, true);
-  fill(text);
-  renderParts(); keepEnd(); renderComposeState(byId[key]);
+  redraw(key, text);
   box.focus();
 }
 function renderParts() {
@@ -426,7 +419,7 @@ export function buildCompose(id) {
   // On a phone, spelling is the keyboard's job: Chromium's own menu for a
   // marked word takes the window's focus, so the keyboard goes away, and
   // each key press sends it away again until a suggestion is picked.
-  box.spellcheck = !matchMedia("(pointer: coarse)").matches;
+  box.spellcheck = !touch();
   box.value = prev = drafts.get(id);
   // Beside the box, what Max presses most: attach, dictate and send. A
   // chat's dictation is its blob's microphone (`log.js`); only a new chat,
@@ -467,7 +460,7 @@ export function buildCompose(id) {
   send.onclick = press;
   box.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
-    if (matchMedia("(pointer: coarse)").matches) return;
+    if (touch()) return;
     e.preventDefault();
     press();
   });
@@ -478,10 +471,7 @@ export function buildCompose(id) {
     fork.onclick = pressFork;
     $(".picks", compose).append(fork);
   }
-  renderParts();
-  keepEnd();
-  renderOthers();
-  renderComposeState(t);
+  redraw(id);
 }
 // An agent's finished work is its owner's: Max reads it, and the owner
 // alone continues it. What faced him, he can always continue.
@@ -772,7 +762,7 @@ export function takeWords(key) {
   bound.delete(key);
   local.delete(`new:${key}`);
   if (unborn(key)) keepHere(key, empty());
-  if (box?.dataset.key === key) { fill(""); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
+  redraw(key, "");
   return draft;
 }
 // Refused, what was staged comes back: its draft still holds it, or, with
@@ -781,8 +771,12 @@ function returnWords(key, draft, blocks) {
   if (!draft) return giveBlocks(key, blocks);
   saveNow(key); leaving.delete(draft); bound.set(key, draft); redraw(key, contentOf(draft).text);
 }
+// The box drawn again, if it is `key`'s, on its draft as it is now, with
+// `text`, if given, in place of the words in it.
 function redraw(key, text) {
-  if (box?.dataset.key === key) { fill(text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
+  if (box?.dataset.key !== key) return;
+  if (text !== undefined) fill(text);
+  renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]);
 }
 export const giveBack = (key, text, files) => giveBlocks(key, [...files.map((a) => a.block), ...(text.trim() ? [{ type: "text", text }] : [])]);
 function giveBlocks(key, blocks) {
@@ -945,7 +939,7 @@ export async function dictate() {
   hear(0);
   // The box takes the words without the focus, which on a phone would put
   // its keyboard up over them.
-  if (!matchMedia("(pointer: coarse)").matches) box.focus();
+  if (!touch()) box.focus();
 }
 // Why the page isn't hearing Max though its microphone shows on, or null.
 const STALLED = 4;  // seconds of sound not sent

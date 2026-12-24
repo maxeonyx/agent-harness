@@ -8,7 +8,7 @@
   place.
 -->
 <script>
-  import { clock, fail, getJson, when } from "./base.js";
+  import { capital, clock, fail, getJson, when } from "./base.js";
   import { now } from "./clock.js";
   import { shown } from "./shown.svelte.js";
   import { act, digest } from "./tab.js";
@@ -18,7 +18,7 @@
     if (ms == null) return "";
     return new Date(ms).toDateString() === new Date(now()).toDateString() ? `Resets ${clock(ms)}` : `Resets ${when(ms)}`;
   };
-  const windowName = (n) => ({ five_hour: "5-hour", seven_day: "Weekly", seven_day_opus: "Weekly Opus", seven_day_sonnet: "Weekly Sonnet" })[n] ?? `${n[0].toUpperCase()}${n.slice(1).replaceAll("_", " ")}`;
+  const windowName = (n) => ({ five_hour: "5-hour", seven_day: "Weekly", seven_day_opus: "Weekly Opus", seven_day_sonnet: "Weekly Sonnet" })[n] ?? capital(n).replaceAll("_", " ");
   const GAUGES = [["5h", "five_hour"], ["7d", "seven_day"]];
 
   const usage = $derived(shown.usage);

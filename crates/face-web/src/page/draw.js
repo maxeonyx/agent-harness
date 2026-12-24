@@ -1,5 +1,5 @@
 import { $, el, set, svgEl, windowSize } from "./base.js";
-import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
+import { BIG, byId, centre, glyph, graph, isDone, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, mapAsLeft, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
 import { layer, MARK, session, STATES } from "./blobs.js";
 import { ICON, ROLE } from "./icons.js";
@@ -153,7 +153,7 @@ function dressEl(id, a) {
     set($(".name", a), "textContent", shortName(t));
   } else {
     set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
-    set($(".name", a), "textContent", label(n));
+    set($(".name", a), "textContent", n.label);
   }
   if (n?.fold) set(a, "ariaLabel", foldName(n));
 }

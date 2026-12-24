@@ -71,6 +71,8 @@ export async function fetched(url, doing, signal, as = "json") {
 }
 export const parse = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
 export const phone = () => matchMedia("(max-width: 760px)").matches;
+// The pointer is a finger: the keyboard is on the screen, and focus opens it.
+export const touch = () => matchMedia("(pointer: coarse)").matches;
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 // The next task after a frame: what a flight's click leaves for later is
 // done so, a piece in each frame. In a page the browser draws no frames of,

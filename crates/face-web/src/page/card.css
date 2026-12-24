@@ -8,8 +8,8 @@
   /* Just opened, the last chat's reply box is not its own (card.js). */
   #panel.building > .compose { visibility: hidden; }
   #panel > .bar { display: flex; align-items: center; gap: .55em; padding: .5em .6em .5em 1em; border-bottom: 1px solid var(--line); min-height: 2.9em; cursor: grab; }
-  .mini { cursor: pointer; width: .85em; height: .85em; border-radius: 50%; border: 1.5px solid var(--s, var(--ink)); flex: none; background: var(--s, var(--paper)); }
-  .mini.starting { border-style: dashed; }
+  .mini { cursor: pointer; width: .85em; height: .85em; border-radius: 50%; border: 1.5px solid var(--ink); flex: none; background: var(--paper); }
+  .mini.starting { border: 1.5px dashed var(--working); background: var(--working); }
   .mini.cancelled { border-radius: 30%; }
   /* The card asleep: one button, its name in what shows of it. */
   #panel > .wake { display: none; }
@@ -228,7 +228,6 @@
   .said > .quiet { max-width: 85%; margin: .3em .3em 0 0; text-align: right; }
   .said > .quiet.full { text-align: left; }
   .card { border: 1px solid var(--line); border-radius: 12px; background: var(--white); padding: .75em 1em; }
-  .card .label { font: 600 12px var(--sans); color: var(--muted); margin-bottom: .35em; display: flex; gap: .6em; align-items: baseline; }
   .card.mandate { background: transparent; }
   .card.mandate .prose { font-size: 15px; }
   .compaction > .earlier { font: 12px var(--sans); color: var(--faint); text-align: center; padding: .5em 0 1em; }

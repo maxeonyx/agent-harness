@@ -555,12 +555,12 @@ export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
 // A node's size, from what it is: a big node is a blob (blobs.js) in a
 // BIG px box, reaching 12 px above its centre, 8 below and 21 to each side;
 // its label sits to its right.
-export const BIG = 64, BIG_REACH = { top: 12, foot: 8, side: 21 };
+export const BIG = 64;
+const BIG_REACH = { top: 12, foot: 8, side: 21 };
 const SERIF = getComputedStyle(document.documentElement).getPropertyValue("--serif") || "Georgia, serif";
 const SANS = getComputedStyle(document.documentElement).getPropertyValue("--sans") || "sans-serif";
-export const LABEL_FONT = `600 12.5px ${SERIF}`, CHIP_FONT = `12px ${SANS}`;
+const LABEL_FONT = `600 12.5px ${SERIF}`, CHIP_FONT = `12px ${SANS}`;
 export const radius = (n) => (n.kind === "chip" ? (n.running ? 7.5 : 3) : n.kind === "planned" ? 4.6 : 3.4);
-export const label = (n) => n.label;
 // The labels' widths, as measured in the fonts there are: `epoch` moves
 // when a face arrives that changes them. Only what the last layout and this
 // one measured is held (`fresh`, the widths measured since `layout` began).
@@ -591,7 +591,7 @@ export function remeasure(faces) {
 // How far a node reaches, from its centre: across (its label to the right)
 // and along the flow, and where lines meet it.
 function extent(n) {
-  const r = n.big ? BIG_REACH.side : radius(n), l = label(n);
+  const r = n.big ? BIG_REACH.side : radius(n), l = n.label;
   const lw = l ? measure(l, n.big ? LABEL_FONT : CHIP_FONT) + 7 : 0;
   return { r, big: !!n.big, lo: r + 3, hi: r + 3 + lw, along: n.big ? 2 * BIG_REACH.side - 6 : 2 * r + (l ? 4 : 0),
     top: n.big ? BIG_REACH.top : r + 2, foot: n.big ? BIG_REACH.foot : r + 3,

@@ -227,7 +227,7 @@ export function placeOf(theme, slot) { return theme.slots[slot % theme.slots.len
 // The narrowest gutter, in CSS px, that counts as one: beside a narrower one each block's veil runs off
 // the window's edges instead of fading across it, and the art keeps its subject at the foot. Well under
 // the desktop chat card's (about 80 px), so a window a little narrower than it is composed the same way.
-export const GUTTER = 48;
+const GUTTER = 48;
 
 // The box the window's text covers, which the art keeps open (see the header): the column from the
 // quiet box's top to the window's foot when each gutter is at least GUTTER wide, otherwise the whole
@@ -265,7 +265,7 @@ export function quietOf({ w, h }, column) {
 // code's box in a sentence as well (card.css `.prose code`, CHIP of the ink over the ground), since
 // code there is set in it. Returns { colour, blend }, as CSS values.
 const CHIP = 0.055;
-export function veilOf(paper, inks, tint = null) {
+function veilOf(paper, inks, tint = null) {
   const light = lum(inks[0][0]) > lum(paper), [first, bar] = inks[0];
   const ok = (c) => inks.every(([i, k]) => contrast(i, c) >= k) && contrast(first, mix(c, first, CHIP)) >= bar;
   // Toward the inks from the paper, at the painting's own hue (`tint`, its mean colour where the text
@@ -288,7 +288,7 @@ export function pageVeil(p, tint) {
 }
 // A colour held to `k`:1 against `ground`: stepped darker (lighter against a dark ground) at its own
 // hue and chroma, only as far as the bar asks, so it keeps its tone.
-export function holdOn(colour, ground, k) {
+function holdOn(colour, ground, k) {
   const darker = lum(ground) > lum(colour), [L0, C, h] = oklch(colour);
   for (let L = L0; L >= 0 && L <= 1; L += darker ? -0.004 : 0.004) {
     const c = fromOklch(L, C, h);
@@ -303,7 +303,7 @@ export function holdOn(colour, ground, k) {
 // sentence (veilOf's CHIP), since a link is often a file's name set as code. Every pixel under a
 // block is at least as far from the inks as the veil's colour, so a tone that holds against it holds
 // over the whole block. As CSS custom properties: { "fig-1": colour, ..., accent, yours }.
-export function pageTones(p, veil, yours) {
+function pageTones(p, veil, yours) {
   const out = { accent: holdOn(p.accent, mix(veil.colour, p.ink, CHIP), 4.55), yours: holdOn(yours, veil.colour, 3) };
   p.figure.forEach((c, i) => (out[`fig-${i + 1}`] = holdOn(c, veil.colour, 3)));
   return out;
@@ -320,7 +320,7 @@ export function paintedInks(p) {
 // with 4% of the ink), at its own hue, so code keeps its colours on any theme, light or dark. As CSS
 // custom properties.
 const CODE = ["keyword", "title", "literal", "string", "builtin", "comment", "tag", "bullet"];
-export function codeTones(p, root) {
+function codeTones(p, root) {
   const box = mix(p.paper, p.ink, 0.04);
   return Object.fromEntries(CODE.map((k) => [`--code-${k}`, holdOn(root.getPropertyValue(`--code-${k}`).trim(), box, 4.5)]));
 }
@@ -362,7 +362,7 @@ export function veilFacts(canvas, p, column, dpr) {
   return { tint, rows: beyond(canvas, veil.colour, veil.blend) };
 }
 // A painting's mean colour inside a box (its own pixels), from a small copy.
-export function meanColour(canvas, box) {
+function meanColour(canvas, box) {
   const n = 16, c = kit.canvas(n, n);
   const x = c.getContext("2d", { willReadFrequently: true });
   x.drawImage(canvas, box.x, box.y, box.w, box.h, 0, 0, n, n);

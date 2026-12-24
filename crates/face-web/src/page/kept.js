@@ -21,7 +21,7 @@
 //
 // Each call settles, failed or not: an open never waits on a store that does
 // not answer, and the caller reports what failed. No page imports here, so
-// the layout workers can use it too.
+// the page's workers can use it too.
 export const build = new URL(".", import.meta.url).pathname.split("/").at(-2);
 const asked = (req) => new Promise((ok, no) => { req.onsuccess = () => ok(req.result); req.onerror = () => no(req.error); });
 export const done = (tx) => new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });

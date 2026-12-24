@@ -324,10 +324,12 @@ const centrePoint = () => ({ x: (windowSize.w / 2 - cam.x) / cam.k, y: (windowSi
 // Room kept right of the card for the task's controls, which float there
 // (on a phone they float inside it).
 const controlsRoom = () => phone() ? 0 : 48;
+// Between a card and the window's edges.
+const margin = () => phone() ? 6 : 16;
 // A chat's card is as tall as the window; a new chat's, as what it holds at
 // its width, so its fields can wrap and its words grow without spilling.
 function cardSize(id) {
-  const m = phone() ? 6 : 16;
+  const m = margin();
   const W = Math.min(id === NEW ? 640 : 880, windowSize.w - 2 * m - controlsRoom());
   const H = id === NEW ? contentHeight(W) : windowSize.h - 2 * m;
   return { W, H };
@@ -392,7 +394,7 @@ export function dotRect(id, p = shown.get(id) || positions.get(id)) {
 // for all of it to show; `at` is a point of the world held where it is on
 // screen, so the card opens where Max was looking. Its controls show too.
 export function camFor(card, at) {
-  const m = phone() ? 6 : 16;
+  const m = margin();
   const p = at || { x: card.x + card.w / 2, y: card.y, sx: windowSize.w / 2, sy: m };
   const c = { k: 1, x: p.sx - p.x, y: p.sy - p.y };
   const r = { ...card, w: card.w + controlsRoom() };
@@ -404,11 +406,12 @@ export function camFor(card, at) {
   else if (top + r.h > windowSize.h - m) c.y -= top + r.h - (windowSize.h - m);
   return c;
 }
+// The middle of `r`'s top, held where `was`'s is on screen: `camFor`'s `at`.
+export const heldFrom = (r, was) => ({ x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k });
 // A node's place as the card will have it, held where the node is on screen.
 export function heldAt(id) {
-  const p = positions.get(id), s = shown.get(id) || p;
-  if (!p) return null;
-  return { x: p.x + p.w / 2, y: p.y, sx: cam.x + (s.x + s.w / 2) * cam.k, sy: cam.y + s.y * cam.k };
+  const p = positions.get(id);
+  return p ? heldFrom(p, shown.get(id) || p) : null;
 }
 // The card's own size, which only what it holds or the window changes: at
 // any other it is scaled, as a picture of itself.
@@ -518,7 +521,7 @@ function reseat(cover = coverCheck) {
   const r = cardRect(seam);
   sizeCard(seam);
   cardShown = r;
-  const at = was && { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k };
+  const at = was && heldFrom(r, was);
   // Asleep, it is the map he is looking at, which stays as it is.
   cam = asleep && at ? { k: cam.k, x: at.sx - at.x * cam.k, y: at.sy - at.y * cam.k } : camFor(r, at);
   applyCamera(cover);
