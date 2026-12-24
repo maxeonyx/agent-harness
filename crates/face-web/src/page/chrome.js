@@ -17,7 +17,7 @@ import Usage from "./Usage.svelte";
 // wherever he answered it. The browser asks his permission at his first touch
 // of the page.
 let notified = null;
-const worker = navigator.serviceWorker?.register("/page/sw.js").catch((e) => fail("registering the service worker that shows notifications", e));
+const worker = navigator.serviceWorker?.register("/page/sw.js", { scope: "/" }).catch((e) => fail("registering the service worker, so a request that hangs is not asked again and nothing notifies", e));
 navigator.serviceWorker?.addEventListener("message", (e) => { if (e.data?.open) go(e.data.open); });
 navigator.serviceWorker?.startMessages();
 addEventListener("pointerdown", () => { if (window.Notification?.permission === "default") Notification.requestPermission(); }, { once: true });

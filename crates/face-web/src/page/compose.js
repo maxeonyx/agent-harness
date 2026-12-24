@@ -1,6 +1,6 @@
 import { $, capital, el, fail, icon, ICONS, kTokens, panel, parse, report, windowSize } from "./base.js";
 import { now, past, waker } from "./clock.js";
-import { act, can, digest, tab } from "./tab.js";
+import { act, can, dial, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
 import { hear, renderLog, rootOf, showKeys, unmovable, working } from "./log.js";
@@ -862,42 +862,43 @@ export async function dictate() {
     return say(`No microphone: ${e}`, true);
   }
   if (dictation !== l) return releaseMic(l); // stopped while it opened
-  const ws = l.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/dictation?rate=${l.mic.ctx.sampleRate}`);
-  ws.binaryType = "arraybuffer";
   // What the microphone hears while the socket opens is held, and goes
   // first once it is open: Max talks from the press, and on his phone the
   // socket takes a moment to open.
   const held = [];
   let waiting = 0; // its bytes
-  l.unsent = () => waiting + ws.bufferedAmount;
+  l.unsent = () => waiting + l.ws.bufferedAmount;
   l.mic.node.port.onmessage = (m) => {
     if (!m.data) return endSound(l);
-    if (ws.readyState === WebSocket.CONNECTING) { held.push(m.data); waiting += m.data.byteLength; }
-    else if (ws.readyState === WebSocket.OPEN) ws.send(m.data);
+    if (l.ws.readyState === WebSocket.CONNECTING) { held.push(m.data); waiting += m.data.byteLength; }
+    else if (l.ws.readyState === WebSocket.OPEN) l.ws.send(m.data);
     if (!l.stopping) hear(level(new Int16Array(m.data)));
     heeds(l);
   };
+  dial(`/dictation?rate=${l.mic.ctx.sampleRate}`, (ws) => {
+    l.ws = ws;
+    ws.onopen = () => {
+      for (const pcm of held.splice(0)) ws.send(pcm);
+      waiting = 0;
+      if (!l.mic) ws.send(STOP);
+      heeds(l);
+    };
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      if (l.stopping) awaitWords(l);
+      if (d.listening) say("Listening");
+      if (d.edits && dictation === l) applyEdits(d.edits);
+      if (d.error) say(`Dictation: ${d.error}`, true);
+      if (d.whole === false) say(`Dictation: ${d.why}`, true);
+      if (d.final) finishDictation(l);
+    };
+    ws.onclose = () => {
+      undeaf(l);
+      if (dictation === l && !$(".status", compose)?.classList.contains("bad")) say("Dictation: The connection to the harness dropped, so some words may be missing.", true);
+      finishDictation(l);
+    };
+  });
   hear(0);
-  ws.onopen = () => {
-    for (const pcm of held.splice(0)) ws.send(pcm);
-    waiting = 0;
-    if (!l.mic) ws.send(STOP);
-    heeds(l);
-  };
-  ws.onmessage = (m) => {
-    const d = JSON.parse(m.data);
-    if (l.stopping) awaitWords(l);
-    if (d.listening) say("Listening");
-    if (d.edits && dictation === l) applyEdits(d.edits);
-    if (d.error) say(`Dictation: ${d.error}`, true);
-    if (d.whole === false) say(`Dictation: ${d.why}`, true);
-    if (d.final) finishDictation(l);
-  };
-  ws.onclose = () => {
-    undeaf(l);
-    if (dictation === l && !$(".status", compose)?.classList.contains("bad")) say("Dictation: The connection to the harness dropped, so some words may be missing.", true);
-    finishDictation(l);
-  };
   // The box takes the words without the focus, which on a phone would put
   // its keyboard up over them.
   if (!matchMedia("(pointer: coarse)").matches) box.focus();

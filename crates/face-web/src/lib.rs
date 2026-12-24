@@ -141,6 +141,14 @@
 //! web app manifest (`/page/manifest.webmanifest`) and its icon
 //! (`/icon.png`).
 //!
+//! **A connection that hangs costs seconds, not the page.** One can be taken
+//! and never answered, and a browser waits half a minute on it. What the page
+//! reads goes through its service worker, which asks again on another
+//! (`page/sw.js`), and a socket that isn't open in time is made again (`dial`
+//! in `page/tab.js`). A page that couldn't load one of its files opens again
+//! (`openAgain` in `page/head.html`). Max's words are safe to ship twice: a
+//! record is known by its replica and time.
+//!
 //! **The page is built** (`build.rs`, by `rollup.config.mjs`): each module
 //! of `src/page` stays the file it is, its components are Svelte 5's, and
 //! the npm packages it imports (`package.json`, pinned by
@@ -634,7 +642,11 @@ impl<S: Source> Face<S> {
                 Err(e) => http::refuse(&mut stream, "500 Internal Server Error", &e.to_string()),
             },
             "/page/sw.js" => match self.page_file("sw.js") {
-                Ok(bytes) => http::respond(&mut stream, JS, &bytes, Body::Now),
+                Ok(bytes) => {
+                    // It serves the page at `/`, above its own path.
+                    let extra = "Service-Worker-Allowed: /\r\n";
+                    http::respond_with(&mut stream, JS, &bytes, Body::Now, extra)
+                }
                 Err(e) => http::refuse(&mut stream, "500 Internal Server Error", &e.to_string()),
             },
             "/page/manifest.webmanifest" => match self.page_file("manifest.webmanifest") {

@@ -59,6 +59,24 @@ const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json())
 });
 const wired = wire().catch(() => {});
 
+// A socket to `path`, given to `hear` as each is made. A connection can be
+// taken and never answered (WSL's from Windows, a phone between networks),
+// and the browser waits half a minute on it. One not open by its deadline is
+// closed, since the browser opens one socket at a time to a host, and another
+// made, with twice as long: a slow network gets the time it needs.
+export function dial(path, hear, wait = 3000) {
+  const ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${path}`);
+  ws.binaryType = "arraybuffer";
+  hear(ws);
+  setTimeout(() => {
+    if (ws.readyState !== WebSocket.CONNECTING) return;
+    count("sockets made again: never answered");
+    ws.onclose = null;
+    ws.close();
+    dial(path, hear, Math.min(2 * wait, 30_000));
+  }, wait);
+}
+
 const enc = new TextEncoder(), dec = new TextDecoder();
 let wasm = null;
 // One call into the tab: `input` (a string or bytes) in its I/O buffer,
@@ -222,18 +240,20 @@ class Replica {
   connect() {
     const trail = can.trail === true, hold = trail && can.hold === true, focus = trail && can.focus === true, folds = focus && can.folds === true, deflate = can.deflate === true;
     const says = Object.entries({ hold, focus, folds, trail, deflate }).filter(([, on]) => on).map(([k]) => `&${k}`).join("");
-    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${says}`);
-    ws.binaryType = "arraybuffer";
     tabCall("linking", undefined, this.h);
     this.frames = [];
     this.focusing = focus;
     this.answered = false;
     this.asked = null;
     this.unreadable = false;
+    dial(`/link?replica=${this.id}${says}`, (ws) => this.hear(ws, { hold, deflate }));
+  }
+  hear(ws, { hold, deflate }) {
+    this.ws = ws;
     ws.onopen = () => {
       this.link.received();
       if (hold) { ws.send(tabBytes("hold", this.h, deflate)); this.link.sent(); }
-      if (focus) this.state(); else this.answer(); // a brain that cuts nothing is never behind
+      if (this.focusing) this.state(); else this.answer(); // a brain that cuts nothing is never behind
       this.shipUnsent();
       if (this === tab) wire();
     };

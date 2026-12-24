@@ -32,6 +32,16 @@
       .catch((e) => tries > 1 ? setTimeout(() => send(tries - 1), 5000) : console.warn(`could not report to the brain: ${e}`));
     send(12);
   };
+  // Without one of its modules or its wasm the page never starts, and only
+  // another opening helps: its connection was reset, or the brain was
+  // relaunched onto another build since it sent this document. Not twice in
+  // half a minute, so a build that can't load says so and stays.
+  window.openAgain = () => {
+    const last = sessionStorage.getItem("openedAgain");
+    if (Date.now() - last < 30_000) return;
+    sessionStorage.setItem("openedAgain", Date.now());
+    location.reload();
+  };
   addEventListener("report", (e) => ship(e.detail.doing, e.detail.error));
   // A `<script>` or `<link>` that fails to load is one of the page's own
   // files: no sanitiser lets an agent's text make either. Anything else that
@@ -45,6 +55,7 @@
       // Only the page's own: Cloudflare adds a script of its own, which his browser may block.
       const from = ["script", "link"].includes(e.target.localName) && (e.target.src || e.target.href);
       if (from && from.startsWith(location.origin)) ship(`loading ${from}`, "it did not load");
+      if (e.target.matches("[type=module], [rel=modulepreload]")) openAgain();
       return;
     }
     ship(e.error?.doing ?? `running ${e.filename.replace(origin, "")}:${e.lineno}:${e.colno}`, text(e.error ?? e.message));
@@ -63,6 +74,7 @@
 <script>
 // The tab (tab.js `boot`), on its way and compiling while the modules load.
 window.tabWasm = WebAssembly.instantiateStreaming(fetch("/page/files/{wasm}"));
+window.tabWasm.catch(openAgain);
 </script>
 <link rel="preload" href="/page/{build}/font-literata.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/page/{build}/font-inter.woff2" as="font" type="font/woff2" crossorigin>

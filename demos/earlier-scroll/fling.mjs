@@ -69,6 +69,7 @@ if (phone) await send("Emulation.setTouchEmulationEnabled", { enabled: true, max
 // Each request takes 300 ms more, as from his phone through the tunnel.
 await send("Network.enable");
 await send("Network.emulateNetworkConditions", { offline: false, latency: 300, downloadThroughput: -1, uploadThroughput: -1 });
+await send("Network.setBypassServiceWorker", { bypass: true }); // its requests are not the page's, so not slowed
 await send("Page.navigate", { url: `${base}/#${chat}` });
 for (let i = 0; i < 60 && !(await ev(`!!document.querySelector("#panel .log .chunk") && !document.querySelector("#panel .pane.loading")`)); i++) await sleep(500);
 await sleep(1500);
