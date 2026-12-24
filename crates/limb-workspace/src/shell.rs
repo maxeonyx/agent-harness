@@ -17,6 +17,7 @@ use harness_limb::scope::{self, Scope};
 use harness_limb::{Limit, SHUTDOWN};
 use harness_runtime::{Cancel, Ended as TreeEnded, Group, Member};
 
+use crate::nice;
 use crate::trunc::{Truncated, Truncator};
 
 /// How a command ended.
@@ -76,8 +77,9 @@ pub fn unit(call: CallId) -> String {
 /// the weights say. On a VM, the host's share is kept by the VM's own CPU
 /// limit, which a quota here cannot see past. Agents' builds and copies
 /// had swapped the live brain out and stalled the disk for tens of
-/// seconds, dropping Max's page and dictation. For the user manager's
-/// lifetime, so each limb that starts sets it again.
+/// seconds, dropping Max's page and dictation. The containers they start
+/// yield as much: podman puts those in `user.slice`, whatever started them.
+/// For the user manager's lifetime, so each limb that starts sets it again.
 pub fn yield_to_the_harness() {
     if !scope::user_manager() {
         return;
@@ -85,17 +87,20 @@ pub fn yield_to_the_harness() {
     // The machine's CPUs, not this process's share of them.
     let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     let quota = format!("CPUQuota={}%", (cpus - 1).max(1) * 100);
-    let set = std::process::Command::new("systemctl")
-        .args(["--user", "set-property", "--runtime", "harness.slice"])
-        .args(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%", &quota])
-        .output();
-    match set {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => errln!(
-            "agents' commands do not yield to the harness: systemctl said {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
-        Err(e) => errln!("agents' commands do not yield to the harness: systemctl: {e}"),
+    for (slice, quota) in [("harness.slice", Some(&quota)), ("user.slice", None)] {
+        let set = std::process::Command::new("systemctl")
+            .args(["--user", "set-property", "--runtime", slice])
+            .args(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%"])
+            .args(quota)
+            .output();
+        match set {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => errln!(
+                "{slice} does not yield to the harness: systemctl said {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(e) => errln!("{slice} does not yield to the harness: systemctl: {e}"),
+        }
     }
 }
 
@@ -109,6 +114,7 @@ pub fn end_orphan(call: CallId) -> io::Result<()> {
     let members = || harness_runtime::marked(&mark);
     harness_runtime::end(&mut waiter, deadline, Some(libc::SIGTERM), members, || None)?;
     scope::kill(&unit(call));
+    nice::kill(&unit(call));
     Ok(())
 }
 
@@ -171,6 +177,9 @@ pub fn start(
     let spawn = |scope: Option<&Scope>| -> io::Result<(Group, scope::Spawn)> {
         let mut spawn = scope::command("bash".as_ref(), &args, scope, Some(out.try_clone()?))?;
         spawn.command.current_dir(dir);
+        if let Some(path) = nice::path() {
+            spawn.command.env("PATH", path);
+        }
         // Git's upkeep of a repository, which it leaves running after a
         // commit, would be stopped with the command, and begun again by the
         // next one.
@@ -317,6 +326,7 @@ pub fn watch(
     })?;
     if unscoped.is_none() {
         scope::kill(&unit);
+        nice::kill(&unit);
     }
     // A process that left the tree's reach may hold the output open; it
     // does not hold the call.

@@ -40,6 +40,7 @@
 //! ([`harness_limb::scope`]), and ends, with everything it started, when
 //! its call does. All of them yield to the harness itself
 //! ([`shell::yield_to_the_harness`]): Max's page never waits on a build.
+//! What an agent runs with `nice` yields to every other agent ([`nice`]).
 //!
 //! Access control is the definition and nothing else: the limb has no
 //! prompts and no checks on what a command may touch, or on where a file
@@ -64,6 +65,7 @@ pub mod config;
 mod files;
 mod git;
 mod keyring;
+mod nice;
 mod record;
 mod shell;
 mod tools;
@@ -122,6 +124,7 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
         watched: Mutex::default(),
         files: Mutex::default(),
     };
+    nice::open(&state.join("bin"));
     // An instance that was killed mid-command left its processes running,
     // each carrying its call's mark, in its call's scope.
     match inner.marks.orphans() {

@@ -97,13 +97,14 @@ build_lock() { # what
 # The release build, as CI's `build` job runs it, in the clone $1; prints
 # the executables it made, one per line. The builder clone builds into its
 # own target directory, never one a caller's CARGO_TARGET_DIR names, where
-# cargo could take another clone's build as fresh.
+# cargo could take another clone's build as fresh. It holds the lock others
+# wait for, so it takes an agent's share of the CPU, even under `nice`.
 cargo_build() { # clone
-    local yielding=(nice)
-    if [[ $1 == "$builder" && -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
-        yielding=(systemd-run --user --scope --quiet --collect --slice=harness.slice nice)
+    local beside=()
+    if [[ ($1 == "$builder" || $(</proc/self/cgroup) == */harness-nice.slice/*) && -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
+        beside=(systemd-run --user --scope --quiet --collect --slice=harness.slice)
     fi
-    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && "${yielding[@]}" cargo build -q --locked --release --workspace --bins --example act \
+    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && "${beside[@]}" cargo build -q --locked --release --workspace --bins --example act \
         --message-format=json-render-diagnostics {lock}>&-) |
         grep -o '"executable":"[^"]*"' | cut -d'"' -f4
 }
