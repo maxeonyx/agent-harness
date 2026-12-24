@@ -794,7 +794,7 @@ export function placeMarks() {
       marksEl.append(a);
       markEls.set(id, a);
     }
-    a.title = byId[id]?.name || "";
+    a.title = a.ariaLabel = byId[id]?.name ?? "";
     const [cx, cy] = at(s);
     a.classList.toggle("under", ui.some((u) => cx > u.left - 12 && cx < u.right + 12 && cy > u.top - 12 && cy < u.bottom + 12));
     a.style.transform = `translate(${cx}px, ${cy}px)`;

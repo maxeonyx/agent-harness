@@ -1,4 +1,4 @@
-import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, nextFrame, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, trailOf, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
@@ -837,8 +837,15 @@ function params(schema) {
 function onPress(line, act) {
   line.role = "button";
   line.tabIndex = 0;
-  line.onclick = (e) => { if (!e.target.closest("a, button")) act(); };
-  line.onkeydown = (e) => { if (e.target === line && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); act(); } };
+  // The line stays under the pointer, so pressing it again undoes it: at the
+  // log's end the browser would keep the end in view instead.
+  const press = () => {
+    scrollEl.style.overflowAnchor = "none";
+    act();
+    nextFrame().then(() => { scrollEl.style.overflowAnchor = ""; });
+  };
+  line.onclick = (e) => { if (!e.target.closest("a, button")) press(); };
+  line.onkeydown = (e) => { if (e.target === line && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); press(); } };
 }
 
 // A block that folds to one line, its head, opened to rows that each open

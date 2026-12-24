@@ -7,11 +7,6 @@
        no room. */
     .compose .fork { line-height: 1; padding-block: 0; }
     .compose .fork .cost { display: block; margin: .1em 0 0; font-size: 10.5px; }
-    /* What went wrong takes a line of its own, over the bar. */
-    .compose .row2:has(.status.bad) { flex-wrap: wrap; }
-    .compose .row2:has(.status.bad) > .dock, .compose .row2:has(.status.bad) > .tune { min-height: 28px; }
-    .compose .status.bad { order: -1; flex: 1 0 100%; padding: .55em 1.1em; border-bottom: 1px solid var(--line); }
-    .compose .row2:has(.status.bad) .tune { margin-left: auto; }
     .log { padding: 1em 1em 2em; }
     .prose { font-size: 15.5px; }
     .compose { padding: 0 0 env(safe-area-inset-bottom); }

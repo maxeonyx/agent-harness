@@ -55,7 +55,7 @@ export function renderCorner() {
   shown.checking = can.checking;
 }
 const findButton = icon("find", "", "Find a chat (Ctrl+K or /)");
-const fitButton = icon("fit", "", "Fit the map (F)"), newButton = icon("plus", "", "New chat (or double-click the map)");
+const fitButton = icon("fit", "", "Back to the latest chat (F)"), newButton = icon("plus", "", "New chat (or double-click the map)");
 newButton.id = "new";
 fitButton.onclick = () => fit(true);
 findButton.onclick = startFind;

@@ -76,7 +76,11 @@
   .compose .row2:not(:has(:not(:empty))) { display: none; }
   .compose .status { flex: 1 1 0; min-width: 0; align-self: center; padding: 0 .9em; font-size: 12px; color: var(--red); }
   .compose .status:empty { padding: 0; }
-  .compose .status.bad { flex-basis: 9em; }
+  /* What went wrong takes a line of its own, over the bar. */
+  .compose .row2:has(.status.bad) { flex-wrap: wrap; }
+  .compose .row2:has(.status.bad) > .dock, .compose .row2:has(.status.bad) > .tune { min-height: 28px; }
+  .compose .status.bad { order: -1; flex: 1 0 100%; padding: .55em 1.1em; border-bottom: 1px solid var(--line); }
+  .compose .row2:has(.status.bad) .tune { margin-left: auto; }
   .compose .picks { display: inline-flex; align-items: center; gap: .3em; min-width: 0; padding-left: .45em; }
   .compose .picks:empty { display: none; }
   .compose .pick { font: 12.5px var(--sans); color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 999px; padding: .25em .6em; max-width: 16em; outline: 0; cursor: pointer; }
