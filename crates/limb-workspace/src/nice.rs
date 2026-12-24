@@ -21,8 +21,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::Duration;
-use std::{env, fs, thread};
+use std::{env, fs};
 
 use harness_limb::scope;
 
@@ -96,14 +95,10 @@ pub fn path() -> Option<&'static OsString> {
 pub fn kill(unit: &str) {
     let Some(units) = scope::units() else { return };
     let cgroup = units.join("harness.slice/harness-nice.slice").join(unit);
-    // It can be removed once nothing runs in it, which the killed take a
-    // moment to reach.
-    for _ in 0..50 {
-        match fs::remove_dir(&cgroup) {
-            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {}
-            _ => return,
-        }
-        let _ = fs::write(cgroup.join("cgroup.kill"), "1");
-        thread::sleep(Duration::from_millis(5));
+    if cgroup.exists() {
+        scope::kill_in(unit);
+        // Not while podman's own processes are there, for a container the
+        // call started.
+        let _ = fs::remove_dir(cgroup);
     }
 }

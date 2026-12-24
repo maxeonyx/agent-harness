@@ -26,10 +26,10 @@ const KILL_WAIT: Duration = Duration::from_secs(2);
 /// process it starts inherits. Its members are its leader until it is
 /// reaped, every live process in the group and every process carrying the
 /// mark, so a process that leaves the group (a daemon's double fork) is
-/// still the owner's. What podman starts once for all of a user's containers
-/// ([`podmans`]) is not, whichever command needed it first. It has
-/// ended only when it has no members left: [`Group::end`] asks, waits on
-/// each member's pidfd, kills at the deadline, and says what would not die.
+/// still the owner's. What podman runs for containers ([`podmans`]) is not:
+/// a container outlives the command that started it. It has ended only when
+/// it has no members left: [`Group::end`] asks, waits on each member's
+/// pidfd, kills at the deadline, and says what would not die.
 ///
 /// Marks nest: a tree started inside another carries both marks, so a
 /// limb's tree holds its calls' trees.
@@ -275,7 +275,8 @@ pub fn process(pid: libc::pid_t) -> Option<Process> {
     stat(pid).and_then(|(p, zombie)| (!zombie).then_some(p))
 }
 
-/// The live (not zombie) processes `keep` keeps, other than this one.
+/// The live (not zombie) processes `keep` keeps, other than this one and
+/// podman's own ([`podmans`]).
 pub(crate) fn live(keep: impl Fn(&Process) -> bool) -> Vec<Process> {
     let me = std::process::id() as libc::pid_t;
     let Ok(dir) = std::fs::read_dir("/proc") else {
@@ -284,7 +285,7 @@ pub(crate) fn live(keep: impl Fn(&Process) -> bool) -> Vec<Process> {
     dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
         .filter(|pid| *pid != me)
         .filter_map(stat)
-        .filter(|(p, zombie)| !zombie && keep(p))
+        .filter(|(p, zombie)| !zombie && keep(p) && !podmans(p.pid))
         .map(|(p, _)| p)
         .collect()
 }
@@ -303,8 +304,13 @@ fn stat(pid: libc::pid_t) -> Option<(Process, bool)> {
     Some((process, *fields.first()? == "Z"))
 }
 
-/// Whether the process's environment carries `var`, and it is not podman's
-/// own.
+/// The live processes in the cgroup named `name`, or one below it.
+pub fn inside(name: &str) -> Vec<Process> {
+    let within = |cgroup: String| cgroup.trim_end().split('/').any(|part| part == name);
+    live(|p| std::fs::read_to_string(format!("/proc/{}/cgroup", p.pid)).is_ok_and(within))
+}
+
+/// Whether the process's environment carries `var`.
 fn carries(pid: libc::pid_t, var: &str) -> bool {
     let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return false;
@@ -313,23 +319,37 @@ fn carries(pid: libc::pid_t, var: &str) -> bool {
     environ.split(|b| *b == 0).any(|kv| {
         kv.strip_prefix(var)
             .is_some_and(|rest| rest.first() == Some(&b'='))
-    }) && !podmans(pid)
+    })
 }
 
-/// Whether podman runs the process for all of this user's containers: the
-/// one that holds its user namespace, the network its containers join, and
-/// their DNS. The first command to need one starts it, so it carries that
-/// command's mark, and ending it cuts off everyone's containers. Podman
-/// puts each in a systemd scope of its own; netavark, which starts the DNS,
-/// leaves that scope's name to `systemd-run`.
+/// Whether podman runs the process for its containers, which are podman's
+/// and not the command's that started them: a container without its
+/// `conmon` runs on with no log, exit status or cleanup, and without what
+/// connects it, cut off. The process that holds the user namespace, one
+/// network's end and the DNS serve every container there is, so they carry
+/// the mark of whichever command came first.
+///
+/// What a `podman exec` waits for in a container is its command's: stopped,
+/// podman leaves it running, and asking its `conmon` ends it.
 fn podmans(pid: libc::pid_t) -> bool {
-    let read = |file| std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap_or_default();
-    let cgroup = read("cgroup");
-    let scope = cgroup.trim_end().rsplit('/').next().unwrap_or_default();
-    ["podman-pause-", "rootless-netns-"]
-        .iter()
-        .any(|name| scope.starts_with(name))
-        || read("comm").trim_end() == "aardvark-dns"
+    // Its arguments, its program without its directory first.
+    let runs = |pid| -> Vec<String> {
+        let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let mut args: Vec<String> = (command.split(|b| *b == 0))
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect();
+        args[0] = args[0].rsplit('/').next().unwrap_or_default().to_string();
+        args
+    };
+    let is = runs(pid);
+    match is[0].as_str() {
+        "conmon" => !is.iter().any(|arg| arg == "--exec-attach"),
+        "aardvark-dns" | "pasta" | "slirp4netns" | "rootlessport" | "rootlessport-child" => true,
+        "catatonit" => is.iter().any(|arg| arg == "-P"),
+        // Podman cleaning up after a container that has ended.
+        "podman" => stat(pid).is_some_and(|(p, _)| runs(p.parent)[0] == "conmon"),
+        _ => false,
+    }
 }
 
 /// Now, in clock ticks since boot: the clock of a process's start time in

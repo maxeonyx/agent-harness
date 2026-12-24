@@ -43,7 +43,7 @@ the refusal shows the file as it is now, which counts as reading it.
 /// How to use the shell.
 pub const SHELL: &str = "\
 Every `bash` call starts a fresh shell in your directory: no working directory, variables or background jobs carry over. \
-Each command owns every process it starts, `setsid` or not, and they are all stopped when it ends or is stopped. \
+Each command owns every process it starts, `setsid` or not, and they are all stopped when it ends or is stopped, except podman's containers. \
 To keep a server running across calls, run its command in the background, if you can: it runs until that call is stopped. \
 Stop a process by its PID (`kill <pid>`) rather than by name with `pkill`, and keep track of PIDs rather than searching with `pgrep`: \
 a name or pattern also matches other agents' processes.

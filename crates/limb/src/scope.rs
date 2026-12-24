@@ -30,6 +30,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::Instant;
+
+use harness_runtime::{Cancel, inside};
 
 /// What the shell between `systemd-run` and the program says once the
 /// scope is made.
@@ -241,27 +244,30 @@ impl Spawn {
     }
 }
 
-/// Kill whatever is still in the scope `unit` (without `.scope`), which
-/// then ends: what a command started that left its process group and
-/// cleared its environment, and so escaped the limb's own ending of it.
-/// Nothing, quietly, where there is no such scope.
+/// Kill whatever is still in the scope `unit` (without `.scope`): what a
+/// command started that left its process group and cleared its environment,
+/// and so escaped the limb's own ending of it. The scope ends with the last
+/// process in it, which is podman's where the command started a container.
 pub fn kill(unit: &str) {
-    systemctl(&["kill", "--signal=SIGKILL"], unit);
+    kill_in(&format!("{unit}.scope"));
+}
+
+/// Kill whatever is in the cgroup `name`.
+pub fn kill_in(name: &str) {
+    if let Ok(mut waiter) = Cancel::new().waiter() {
+        let now = Instant::now();
+        let _ = harness_runtime::end(&mut waiter, now, None, || inside(name), || None);
+    }
 }
 
 /// [`kill`] it, and wait until its name is free.
 pub fn end(unit: &str) {
     kill(unit);
-    systemctl(&["stop"], unit);
-}
-
-fn systemctl(ask: &[&str], unit: &str) {
     if !user_manager() {
         return;
     }
     let _ = Command::new("systemctl")
-        .args(["--user", "--quiet"])
-        .args(ask)
+        .args(["--user", "--quiet", "stop"])
         .arg(format!("{unit}.scope"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
