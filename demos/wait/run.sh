@@ -15,7 +15,7 @@ at() { TZ=Pacific/Auckland date +%T; }
 drive down --wipe >/dev/null
 drive up
 repo=$PWD/.drive.ignore/wait/repo
-demos/brain/scratch.sh "$repo" >/dev/null
+mkdir -p "$repo"
 # The chat's script: one line per response.
 mandate=$(python3 - <<'PY'
 import json

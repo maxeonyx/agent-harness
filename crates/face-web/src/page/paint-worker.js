@@ -14,12 +14,12 @@ const DERIVE = {
 };
 
 // Paintings kept. One is a window's worth of PNG: 0.05 to 1.5 MB for a phone's window at 2x or a
-// desktop chat card at 1x (theme-check's sizes, all 15 themes), so at most about 36 MB; a card at 2x
+// desktop chat card at 1x (demos/themes' sizes, all 15 themes), so at most about 36 MB; a card at 2x
 // is four times the pixels.
 const KEEP = 24;
 
 // The build the page's files were served as: /page/<build>/paint-worker.js. Files served without
-// one (theme-check serves them from disk at /page/) keep nothing, since nothing would say when a
+// one (demos/themes serves them from disk at /page/) keep nothing, since nothing would say when a
 // kept painting had gone stale.
 const BUILD = /^\/page\/([^/]+)\/[^/]+$/.exec(new URL(import.meta.url).pathname)?.[1] ?? null;
 

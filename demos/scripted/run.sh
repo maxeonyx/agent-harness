@@ -17,7 +17,7 @@ cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain scripted --wipe
 node dev/drive.mjs up --brain scripted
 repo=$PWD/.drive.ignore/scripted/repo
-demos/brain/scratch.sh "$repo"
+mkdir -p "$repo"
 echo
 echo "== the models on offer, read from the provider (one call, no cost; a machine signed out says so)"
 if models=$("$(node dev/drive.mjs bin --brain scripted harness-api)" GET /v1/models 2>&1); then

@@ -11,96 +11,15 @@
 // given its words and nothing else. The demo prints the definitions as each agent has
 // them, and checks what each call came to.
 //
-//   node demos/open/open.mjs [--before DIR]
-//
-// `--before DIR`, a stored build that still gave agents `edit`, starts a chat on
-// that build first: it goes on calling it on this one, directly and in a
-// program, and naming its page `page`, and loses both when it compacts.
-//
 // Free (scripted), about 3 min, and needs the internet (example.com, httpbin.org); it leaves the brain up.
 
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { brain, check, end, tool } from "../chat.mjs";
 
-const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const at = join(repo, ".drive.ignore/open");
-const drive = (command, ...args) =>
-  execFileSync("node", ["dev/drive.mjs", command, "--brain", "open", ...args], { cwd: repo, encoding: "utf8" }).trim();
-const tool = (name, input = {}) => `tool ${name} ${JSON.stringify(input)}`;
-const before = process.argv[process.argv.indexOf("--before") + 1 || process.argv.length];
-
-const port = () => readFileSync(join(at, "port"), "utf8").trim();
-const get = async (path) => (await fetch(`http://127.0.0.1:${port()}${path}`)).json();
-// The chat's whole context: one answer holds only so many bytes of it.
-const read = async (chat) => {
-  const all = [];
-  for (let length = 1; all.length < length;) {
-    const more = await get(`/context/${chat}?after=${all.at(-1)?.id ?? ""}`);
-    if (!more.entries.length) break;
-    all.push(...more.entries);
-    length = more.length;
-  }
-  return all;
-};
-// What the chat's calls came to, in order.
-const results = async (chat) => (await read(chat)).flatMap((e) => (e.content ? JSON.parse(e.content) : []))
-  .filter((b) => b.type === "tool_result")
-  .map((b) => (typeof b.content === "string" ? b.content : b.content.map((c) => c.text ?? "").join("\n")));
-const tools = async (chat) => get(`/value/${(await read(chat))[0].tools.value}`);
-let failed = false;
-function check(what, passed, said) {
-  console.log(`${passed ? "ok  " : "FAIL"}  ${what}${passed ? "" : `: ${said}`}`);
-  failed ||= !passed;
-}
-// Say `lines` to `chat`, and give what the calls in them came to.
-async function say(chat, ...lines) {
-  const had = (await results(chat)).length;
-  drive("say", chat, lines.join("\n"));
-  drive("settle", chat);
-  return (await results(chat)).slice(had);
-}
-const start = (role, dir, words) => {
-  const chat = drive("chat", role, dir, words);
-  drive("settle", chat);
-  return chat;
-};
-
-const dir = join(at, "dir");
-drive("down", "--wipe");
-rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
+const { dir, drive, port, entries: read, results, tools, start, say } = brain("open");
 writeFileSync(join(dir, "notes.txt"), "one\ntwo\nthree\n");
 writeFileSync(join(dir, "page"), "a file called page\n");
-
-let old;
-if (before) {
-  drive("up", "--build", before);
-  old = start("chat", dir, `${tool("write", { path: "page", content: "# Before\n" })}\nsay Begun.`);
-}
-drive("up");
-
-if (old) {
-  const edit = (path, old, now) => ({ path, edits: [{ old, new: now }] });
-  const [first, page, file, program] = await say(old,
-    tool("write", { path: "page", content: "# Old\n" }),
-    tool("edit", edit("page", "Old", "Older")),
-    tool("edit", edit("notes.txt", "three", "four")),
-    tool("run", { program: `return await edit(${JSON.stringify(edit("notes.txt", "four", "three"))}) + await edit(${JSON.stringify(edit("page", "Older", "Oldest"))})` }));
-  check("a chat from the build before writes over the page it wrote there", first.startsWith("Staged: "), first);
-  check("and still edits its page", page.startsWith("Staged: 1 line added, 1 removed."), page);
-  check("and a file", file.startsWith("Replaced 1"), file);
-  check("and both in a program", program.includes("Replaced 1") && program.includes("Staged: 1 line"), program);
-  const whole = async () => JSON.stringify(await read(old));
-  await say(old, `${tool("compact_and_continue", { carry: "say Compacted." })} ${tool("read", { path: "page" })}`);
-  check("a read of `page` it packs opens its new context", (await whole()).includes("# Oldest"), await whole());
-  const told = (await whole()).match(/Your tools have changed: [^\n]*?now a file\./)?.[0];
-  console.log(`      ${told}`);
-  check("and it is told which of its names are gone", told, await whole());
-  const names = (await tools(old)).map((t) => t.name);
-  check("once it compacts it has the new tools", !names.includes("edit") && names.includes("write"), names.join(" "));
-}
 
 // A program that changes part of what `path` names, by the form `run` teaches.
 const form = `const swap = (text, old, now) => { const parts = text.split(old); if (parts.length !== 2) throw Error(\`\${parts.length - 1} matches: \${old}\`); return parts.join(now); };`;
@@ -309,4 +228,4 @@ drive("up");
 const [came] = (await say(chat, tool("wait", { on: ["again"] }))).slice(-1);
 check("the brain stopped and started while one is fetched, it still comes", came.includes('"url": "https://httpbin.org/delay/10"'), came);
 console.log(`\nOpen http://localhost:${port()}`);
-process.exit(failed ? 1 : 0);
+end();

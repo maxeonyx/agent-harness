@@ -1,6 +1,6 @@
 # deploy: the home brain on Max's phone
 
-Cloudflare's tunnel on this machine carries `harness.maxeonyx.com` to the `home` brain (`demos/home`), with Cloudflare Access in front, and Chrome on Android installs the face as an app.
+Cloudflare's tunnel on this machine carries `harness.maxeonyx.com` to the `home` brain (`dev/serve home 4320`), with Cloudflare Access in front, and Chrome on Android installs the face as an app.
 
 `demos/deploy/run.sh` shows the face as the phone reaches it, on the scripted model, free, in about 30 s: a test brain behind `access.mjs`, a stand-in for the tunnel and Access that terminates TLS on another port and forwards to the brain over plain HTTP, as cloudflared does. On a phone-sized Chromium it prints Chrome's installability errors (none: `{"installabilityErrors":[]}`), then expires the session and shows the page leaving for the login (`302 GET /wiring`, `302 GET /`).
 

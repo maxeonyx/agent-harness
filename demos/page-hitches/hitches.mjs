@@ -42,6 +42,9 @@ const { S, s } = await tabIn(session, undefined, DESKTOP, TIMED);
 session.listeners.add((m) => {
   if (m.sessionId === s && m.method === "Fetch.requestPaused") S("Fetch.fulfillRequest", { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/javascript" }], body: Buffer.from(HITCHES).toString("base64") });
 });
+// The service worker would ask for it out of this tab's sight.
+await S("Network.enable");
+await S("Network.setBypassServiceWorker", { bypass: true });
 await S("Fetch.enable", { patterns: [{ urlPattern: "*/hitches.js" }] });
 await S("Page.navigate", { url });
 await wait(4000);

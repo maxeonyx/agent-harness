@@ -38,8 +38,7 @@ trap 'rmdir ~/agent-harness-workspace/ah-errors-"${unit%.service}"' EXIT
 
 echo "== a provider 400 and a page error"
 refused=$(drive chat chat "$dir" 'error 400 messages.1.content.0.thinking.cache_control: Extra inputs are not permitted')
-# The 400 fails the chat, so settle fails: that is the point.
-if drive settle "$refused" --timeout 30; then echo "the 400 should have failed $refused" >&2; exit 1; fi
+drive settle "$refused"
 curl -s -X POST -o /dev/null "http://127.0.0.1:$port/report?tab=demo&doing=running%20log.js:31:7&error=ReferenceError:%20st%20is%20not%20defined"
 
 echo

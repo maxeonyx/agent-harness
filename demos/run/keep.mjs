@@ -11,47 +11,28 @@
 // too much, fails where it was kept. Each result is printed as its agent is shown it, and a
 // line says whether it was right. It leaves the test brain `run-keep` running.
 
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { brain, check, end, tool, words } from "../chat.mjs";
 
-const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const at = join(repo, ".drive.ignore/run-keep");
-const dir = join(at, "dir");
-const drive = (command, ...args) =>
-  execFileSync("node", ["dev/drive.mjs", command, "--brain", "run-keep", ...args], { cwd: repo, encoding: "utf8" }).trim();
-const tool = (name, input = {}) => `tool ${name} ${JSON.stringify(input)}`;
+const { at, dir, drive, entries, relaunch: again } = brain("run-keep");
 const run = (program) => tool("run", { program });
 
-drive("down", "--wipe");
-drive("up");
-mkdirSync(dir, { recursive: true });
 writeFileSync(join(dir, "rows.txt"), Array.from({ length: 2000 }, (_, i) => `row ${i + 1}, secret ${(i + 1) * 7}\n`).join(""));
 
-let failed = false;
-function check(what, passed) {
-  console.log(`${passed ? "ok  " : "FAIL"}  ${what}`);
-  failed ||= !passed;
-}
 function relaunch(when) {
-  process.kill(Number(readFileSync(join(at, "pid"), "utf8")), "SIGKILL");
-  drive("up");
+  again();
   console.log(`--    killed the brain and relaunched it, ${when}`);
 }
 // The text of each block the last message to the task's agent holds.
 async function shown(task) {
   drive("settle", task);
-  const read = JSON.parse(drive("get", `/context/${task}?after=`));
-  const theirs = read.entries.filter((e) => e.role === "user" && e.content);
-  return theirs.map((e) => JSON.parse(e.content).map((b) => b.type === "tool_result" ? b.content.map((c) => c.text ?? "").join("\n") : b.text ?? "").join("\n"));
+  return (await entries(task)).filter((e) => e.role === "user" && e.content).map((e) => JSON.parse(e.content).map(words).join("\n"));
 }
 // The entry the chat's context ends at, and a move of it back to one.
-async function head() {
-  return JSON.parse(drive("get", `/context/${chat}?after=`)).entries.at(-1).id;
-}
+const head = async () => (await entries(chat)).at(-1).id;
 async function back(to) {
   drive("act", "back", chat, to);
   drive("settle", chat);
@@ -73,9 +54,9 @@ async function saw() {
   return news;
 }
 // How many bytes the stored values that hold this take.
-function stored(words) {
+function stored(text) {
   const db = new DatabaseSync(join(at, "brain.sqlite"), { readOnly: true });
-  return db.prepare("SELECT total(length(bytes)) AS n FROM value WHERE instr(bytes, ?)").get(words).n;
+  return db.prepare("SELECT total(length(bytes)) AS n FROM value WHERE instr(bytes, ?)").get(text).n;
 }
 
 const swap = "const swap = (text, old, now) => { const parts = text.split(old); if (parts.length !== 2) throw Error(`${parts.length - 1} matches: ${old}`); return parts.join(now); };";
@@ -170,4 +151,4 @@ news = await does(run('await keep({ page: { parts: [1, read({ path: "one.txt" })
 check("what can't be saved is named", news.includes("`page.parts[1]` is a promise: `await` it first."));
 news = await does(tool("keep", { a: 1 }));
 check("only a program can keep", news.includes("`keep` is a function in a `run` program."));
-process.exit(failed ? 1 : 0);
+end();

@@ -2,17 +2,17 @@
 
 What the harness does, as scenarios you can watch. Run one your change touches: `demos/NAME/run.sh`, unless its row gives another command. What it checks, its options and its needs are in that script's top comment, or in the `README.md` beside it.
 
-- **Build.** A demo builds this clone, uncommitted work included. `HARNESS_BUILD=DIR` runs a stored build instead (`dev/build COMMIT` prints one's), except in `edge-keeper`, `fold-id`, `graph-upright`, `home`, `reboot` and `relaunch`, which choose their own.
-- **Model.** The scripted one, or none, so it is free, unless the row says Sonnet, which is on Max's subscription. `MODEL=…` picks another in `brain`, `browser`, `browser-rows`, `cancel`, `edge-client`, `history` and `pages`.
+- **Build.** A demo builds this clone, uncommitted work included. `HARNESS_BUILD=DIR` runs a stored build instead (`dev/build COMMIT` prints one's), except in `edge-keeper`, `fold-id`, `graph-upright`, `reboot` and `relaunch`, which choose their own.
+- **Model.** The scripted one, or none, so it is free, unless the row says Sonnet, which is on Max's subscription. `MODEL=…` picks another in `browser`, `browser-rows`, `edge-client` and `pages`.
 - **Afterwards.** Many leave their test brain up, under the demo's name, until `node dev/drive.mjs down --brain NAME`. In a harness agent's call it ends with the call: to look at it after, run `node dev/drive.mjs up --hold --brain NAME` in the background.
 - **As checks.** `dev/scenarios` runs those listed in `demos/scenarios`, as GitHub does on `main`; `dev/scenarios NAME` runs any that has a `run.sh`, or a script of its own name.
+- **Writing one.** `demos/chat.mjs` is a test brain, scripted chats and checks for a demo in Node, and `node dev/drive.mjs` the same for one in bash. Several checks of one thing go in one demo.
 
 ## Chats and agents
 
 | Demo | What it shows | Time |
 |---|---|---|
 | scripted | the scripted model: a tool call, a fork, a streamed reply, a reply of only a thought | 25 s |
-| brain | a chat, a fork and an engineer build a small repo, through a `kill -9` of the brain | 30 s |
 | chat-turns | a chat ends its turn while its background work runs; an agent on its own can't | 40 s |
 | wait | a chat takes each background result as it lands, and answers Max during a wait | 40 s |
 | starts (`node demos/starts/starts.mjs`) | an agent starts in a clone made in the same response, and on its directory's `AGENTS.md` as it is now | 30 s |
@@ -20,7 +20,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | messages | agents tell each other things with `message` | 1 min |
 | open-chat | an orchestrator opens a chat for Max, and hears when it is done or abandoned | 30 s |
 | evidence (`node demos/evidence/evidence.mjs`) | a report that names a call brings that call's real output | 1 min |
-| history | an advocate finds and quotes Max's words from another chat | 1 min, Sonnet |
 | done-abandon | an agent marks its chat done, or abandons it, on Max's words only | 1 min |
 | compaction (`node demos/compaction/compaction.mjs`) | a chat compacts twice in a turn, and what its new context opens with | 30 s |
 | cap | every chat waits while the plan's usage is at Max's cap | 90 s |
@@ -43,8 +42,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | edge-client | agents ask for tabs in Max's and Kibra's Edge, through a stand-in keeper | 1 min, Sonnet |
 | edge-keeper | the Edge keeper on Linux: two clients each see only their own profile's tabs | 20 s |
 | edge-open-tab (`node demos/edge-open-tab/run.mjs`) | a tab in each of Max's real Edge profiles, through the keeper on his PC | 10 s |
-| edge-front (`node demos/edge-front/front.mjs`) | whether `front` raises a tab in Max's real Edge | 20 s |
-| edge-rehello (`node demos/edge-rehello/run.mjs`) | a client carries on when Kibra's real Edge profile is closed and reopened | 30 s |
 
 ## Stopping, restarting, deploying
 
@@ -54,7 +51,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | filter-stop | Anthropic's safety filter stops replies: a chat and its agents carry on, a chat stopped twice waits for Max, an agent ends saying why | 1 min |
 | stuck | The provider rejects a chat's request: it waits for Max, saying why, with what it started still running, and goes on when he writes | 1 min |
 | take-back | Max takes back words no request has read | 1 min |
-| cancel | abandoning, Ctrl-C, a service restart, and what still runs after each | 3 min |
 | relaunch | a deploy with no failed request, and broken builds refused or rolled back | 15 min, and five release builds the first time |
 | build-reload | an open tab reloads onto a new build, with its card and half-typed words | 1 min |
 | reboot | a `dev/serve` brain comes back after a boot and a crash | 30 s |
@@ -64,7 +60,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | unread | a brain keeps a later build's record it can't read | 10 s |
 | signals | breakage reaches the harness's engineer, once per cause | 30 s |
 | reclaim | `dev/reclaim` frees merged and untouched clones, and keeps those in use | 5 s |
-| home | the `home` brain, as Max uses it | long-lived |
 | deploy | the page as Max's phone reaches it, through a stand-in for Cloudflare Access | 30 s |
 
 ## The chat window
@@ -83,9 +78,8 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | log-crash | an entry that can't be drawn costs only itself | 2 min |
 | context-range | a chat's context read by entry range | 1 min |
 | pages | a chat writes a page, presents it, changes it and presents it again | 1 min |
-| page-headings | a page's headings and bold, in two themes | 1 min |
 | page-bottom | a page stays below its chat's last entry, and still while Max reads it | 2 min |
-| themes | every theme held to the design's bars, with pictures | 4 min |
+| themes (`node demos/themes/themes.mjs`) | every theme held to the design's bars, with pictures | 4 min |
 | embedded-get | an agent's embedded images change nothing | 1 min |
 | face-refuses | the face answers only its own page | 15 s |
 

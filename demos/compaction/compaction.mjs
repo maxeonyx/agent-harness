@@ -15,48 +15,16 @@
 // Free (scripted), about 30 s; it leaves the brain up: open the link to see
 // how the page draws it.
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { brain, check, end, tool, words } from "../chat.mjs";
 
-const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const at = join(repo, ".drive.ignore/compaction");
-const drive = (command, ...args) =>
-  execFileSync("node", ["dev/drive.mjs", command, "--brain", "compaction", ...args], { cwd: repo, encoding: "utf8" }).trim();
-// A scripted line that calls `name`.
-const tool = (name, input = {}) => `tool ${name} ${JSON.stringify(input)}`;
-
-drive("down", "--wipe");
-drive("up");
-const dir = join(at, "dir");
-rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
-const port = readFileSync(join(at, "port"), "utf8").trim();
-
+const { dir, drive, port, blocks, start, say } = brain("compaction");
 // The text of each block the chat's context holds, by who said it.
-async function context(chat) {
-  const read = JSON.parse(drive("get", `/context/${chat}?after=`));
-  return read.entries.flatMap((e) => (e.content ? JSON.parse(e.content) : []).map((b) => ({
-    role: e.role,
-    text: b.type === "tool_result" ? b.content.map((c) => c.text ?? "").join("\n") : b.text ?? "",
-  })));
-}
-let failed = false;
-function check(what, passed) {
-  console.log(`${passed ? "ok  " : "FAIL"}  ${what}`);
-  failed ||= !passed;
-}
-function say(chat, words) {
-  drive("say", chat, words);
-  drive("settle", chat);
-}
+const context = async (chat) => (await blocks(chat)).map((b) => ({ role: b.role, text: words(b) }));
 
-const chat = drive("chat", "chat", dir, "I'm building a reading log.\nsay What should it be like?");
-drive("settle", chat);
-say(chat, "Settled: the log is TOML.\nsay Noted.");
-say(chat, "I'm furious today, everything is broken.\nsay I'm sorry.");
-say(chat, `Get ready to start again.
+const chat = start("chat", dir, "I'm building a reading log.\nsay What should it be like?");
+await say(chat, "Settled: the log is TOML.\nsay Noted.");
+await say(chat, "I'm furious today, everything is broken.\nsay I'm sorry.");
+await say(chat, `Get ready to start again.
 ${tool("write", { path: "page:staged", content: "# Reading log\n\nA draft." })}
 ${tool("compact_and_continue")}
 say Nothing is compacted yet.`);
@@ -67,7 +35,7 @@ const settled = guidance.match(/`(max:\w+)`[^\n]*: Settled:/)?.[1];
 check("the first step lists Max's messages, with their labels", settled !== undefined);
 
 const second = [tool("compact_and_continue", { carry: "The second note.\nsay The log is started." }), tool("read", { path: settled }), tool("read", { path: "page:staged" }), tool("bash", { command: "ls missing" })].join(" ");
-say(chat, `Start the log, in two steps.
+await say(chat, `Start the log, in two steps.
 ${tool("bash", { command: "echo first step" })}
 ${tool("compact_and_continue", { carry: `The first note.\n${tool("bash", { command: "echo second step" })}\n${second}` })}`);
 
@@ -84,13 +52,11 @@ check("every line that hands back Max's words says when he wrote them",
 check("the package says when it was made", dated.test(opening[after("You compacted your work")]?.text ?? ""));
 check("what the chat didn't bring stayed behind", after("furious") < 0 && after("What you carried:\n\nThe first note.") < 0);
 
-const loop = drive("chat", "chat", dir, tool("compact_and_continue", { carry: tool("compact_and_continue", { carry: "Again." }) }));
-drive("settle", loop);
+const loop = start("chat", dir, tool("compact_and_continue", { carry: tool("compact_and_continue", { carry: "Again." }) }));
 check("compacting again with no work between is refused", (await context(loop)).some((b) => b.role === "user" && b.text.includes("you compacted last and have made no other call since")));
 
-const woken = drive("chat", "chat", dir, "Watch the deploy.\nsay What for?");
-drive("settle", woken);
-say(woken, `Tell me when it's out, and only then.
+const woken = start("chat", dir, "Watch the deploy.\nsay What for?");
+await say(woken, `Tell me when it's out, and only then.
 ${tool("background", { name: "deploy", tool: "bash", input: { command: "sleep 6; echo deployed" } })}
 ${tool("write", { path: "page:staged", content: "# Deploy\n\nWaiting." })}
 ${tool("present")}
@@ -110,5 +76,5 @@ const noticed = await heard("Packed after the notice.");
 check("a notice that began the turn comes as the script's, beside what Max last asked",
   asked(noticed) && noticed.some((b) => b.text.includes("`dev/watch`") && b.text.includes("not Max")) && noticed.some((b) => b.text.includes("The deploy is healthy.")));
 
-console.log(`\nOpen http://localhost:${port}/#${chat}`);
-process.exit(failed ? 1 : 0);
+console.log(`\nOpen http://localhost:${port()}/#${chat}`);
+end();

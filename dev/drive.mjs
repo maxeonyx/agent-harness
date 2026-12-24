@@ -455,7 +455,8 @@ async function down(brain, wipe) {
 function act(brain, ...args) {
   const r = spawnSync(bin(brain, "act"), [String(brain.port), ...args], { encoding: "utf8" });
   const last = (r.stdout ?? "").trim().split("\n").pop();
-  const why = last.startsWith("refused:") ? last : (r.stderr ?? "").trim().split("\n").pop() || last;
+  // A panic's words come before Rust's note on backtraces.
+  const why = last.startsWith("refused:") ? last : (r.stderr ?? "").replace(/^note: run with `RUST_BACKTRACE.*$/m, "").trim().split("\n").pop() || last;
   if (r.status !== 0) fail(why || `act ${args[0]}: ${r.error?.message ?? `exit ${r.status}`}`);
   return last;
 }

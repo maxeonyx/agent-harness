@@ -98,12 +98,12 @@ done
 echo "== the page reads on from the head it holds"
 drive page open "$chat" text "Five." \
   eval 'performance.clearResourceTimings(); "cleared"' \
-  type ".compose textarea" "say Six." key Enter sleep 500 key Enter text "Six." sleep 1000 \
+  type ".compose textarea" "say Six." key Enter sleep 500 key Enter text "Six." reply sleep 1000 \
   eval 'JSON.stringify(performance.getEntriesByType("resource").filter((r) => /\/(context|value)\//.test(r.name)).map((r) => [new URL(r.name).pathname + new URL(r.name).search, r.encodedBodySize]))' \
   click ".log .fold .head" wait ".log .fold .section" \
   eval 'JSON.stringify(performance.getEntriesByType("resource").filter((r) => /\/value\//.test(r.name)).map((r) => [new URL(r.name).pathname, r.encodedBodySize]))' \
   eval 'performance.clearResourceTimings(); "cleared"' \
-  type ".compose textarea" 'tool compact_and_continue {"carry": "Kept.\nsay Seven."}' key Enter sleep 500 key Enter text "Seven." sleep 1000 \
+  type ".compose textarea" 'tool compact_and_continue {"carry": "Kept.\nsay Seven."}' key Enter sleep 500 key Enter text "Seven." reply wait ".log .divider" \
   eval 'JSON.stringify({ fetched: performance.getEntriesByType("resource").filter((r) => /\/context\//.test(r.name)).map((r) => new URL(r.name).search), divider: document.querySelector(".log .divider")?.textContent, drawn: document.querySelectorAll(".log .chunk").length })' \
   | grep '^"' | tee "$at/fetched.txt"
 fetched=$(sed -n 2p "$at/fetched.txt" | jq -r 'fromjson | .[] | .[0]')

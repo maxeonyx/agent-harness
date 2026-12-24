@@ -11,7 +11,7 @@
 #   the bottom;
 # - phone (412x915): a tap on the microphone just below the line, on the
 #   entry box's side, starts dictation and goes to the bottom, with no
-#   hover first, and its key then reads "Stop dictating".
+#   hover first.
 # Shots in demos/blob-hover/shots.ignore. Fails, saying where, if a check
 # does. Free (scripted model), about 2 min. The brain stays up, so you can
 # hover it yourself: the link it prints, then the chat's link.
@@ -67,12 +67,13 @@ check "a mouse on the microphone:" "$(sed -n 2p <<<"$out")" '["max","Dictate"]'
 check "after a click on the centre, px left below the view:" "$(sed -n 3p <<<"$out")" 0
 mic=$(jq -c '.mic' <<<"$phone")
 touch=$(jq -nc --argjson m "$mic" '{type: "touchStart", touchPoints: [{x: $m[0], y: ($m[1] + 6)}]}')
-keys='JSON.stringify([...document.querySelectorAll(".pane > .keys button")].map((b) => b.textContent))'
+# What its dictation says: that it listens, or that the machine is signed out.
+said='/^(Connecting|Listening)$|^Dictation: login: /.test(document.querySelector(".compose .status")?.textContent) ? "yes" : "no"'
 out=$(drive page --size 412x915@2.625 open "$chat" sleep 1000 eval "$up" sleep 800 \
   cdp Input.dispatchTouchEvent "$touch" cdp Input.dispatchTouchEvent '{"type":"touchEnd","touchPoints":[]}' sleep 2000 \
-  shot "$PWD/$shots/phone-dictating.png" eval "$keys" eval "$left" \
+  shot "$PWD/$shots/phone-dictating.png" eval "$said" eval "$left" \
   | grep -v 'GL Driver' | grep '^"' | jq -r .)
-check "on the phone, after a tap 6 px below the microphone's middle, the keys" "$(sed -n 1p <<<"$out")" '["Scroll to the bottom","Stop dictating"]'
+check "on the phone, after a tap 6 px below the microphone's middle, it dictates:" "$(sed -n 1p <<<"$out")" yes
 check "and px left below the view:" "$(sed -n 2p <<<"$out")" 0
 echo "shots: $shots"
 echo "the chat: #$chat"

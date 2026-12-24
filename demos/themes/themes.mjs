@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The themes' check: every theme's ground painted the way Max sees it, held to the design's bars.
 //
-//   node dev/theme-check.mjs [THEME...] [--out DIR] [--size WxH]...
+//   node demos/themes/themes.mjs [THEME...] [--out DIR] [--size WxH]...
 //
 // For each theme (default: all of them, from crates/face-web/src/page/theme-*.js), in a headless
 // browser, one launched for this with shaders and 2D canvas on the CPU (SwiftShader: the slow case), painted for the chat
@@ -34,15 +34,15 @@
 // list of themes, to the theme-*.js files: a name with no file breaks the page of any area wearing
 // it, and a file with no name is never worn. A study checked by name before it is listed passes.
 // Prints a row per render and the bars it missed, and exits 1 if any was missed.
-// Which browser: dev/chromium.mjs. DIR defaults to theme-check.ignore/.
+// Which browser: dev/chromium.mjs. DIR defaults to demos/themes/shots.ignore/.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { buildPage } from "../crates/face-web/page.mjs";
-import { evaluate as evaluateIn, start } from "./chromium.mjs";
+import { buildPage } from "../../crates/face-web/page.mjs";
+import { evaluate as evaluateIn, start } from "../../dev/chromium.mjs";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
+const ROOT = path.resolve(import.meta.dirname, "../..");
 const PAGE = buildPage(path.join(ROOT, "crates/face-web/page-check.ignore"));
 // The phone's paint budget in the slow case, in ms.
 const PAINT_MS = 500;
@@ -64,7 +64,7 @@ const SEEDS = ["retry-budget", "harness-features", "art-lead", "nightly-reconcil
 
 const args = process.argv.slice(2);
 const outAt = args.indexOf("--out");
-const OUT = path.resolve(outAt >= 0 ? args.splice(outAt, 2)[1] : path.join(ROOT, "theme-check.ignore"));
+const OUT = path.resolve(outAt >= 0 ? args.splice(outAt, 2)[1] : path.join(import.meta.dirname, "shots.ignore"));
 // --size WxH, as often as wanted: every slot also painted at that window size (a narrow panel, a
 // tall page), held to the same bars and shot as WxH-<slot>.png.
 const extra = [];

@@ -76,7 +76,7 @@ Each version is a moment in Max's day, with what is left of it, by the task that
   - The production build is not minified (Svelte's runtime is 226 KB unminified).
   - `.svelte` files are not type-checked: no `svelte-check` in `dev/check`, and `deno check` skips `.svelte.js`.
   - `node_modules` is about 150 MB a clone, most of it mermaid's dependencies though only its prebuilt bundle is used, and nothing deletes a clone's `node_modules` or a drive brain's `page/` build.
-  - `build.rs` rebuilds the whole page (without mermaid, about 4 s) on any change under `src/page`, and `demos/fly-cost`, `demos/map-smooth` and `dev/theme-check.mjs` build it whole on each run.
+  - `build.rs` rebuilds the whole page (without mermaid, about 4 s) on any change under `src/page`, and `demos/fly-cost`, `demos/map-smooth` and `demos/themes/themes.mjs` build it whole on each run.
   - A drive brain's watch build holds about 400 MB, its heap bounded at 512 MB.
   - No audit of the npm packages' advisories or licences: `.npmrc` turns `npm audit` off, and the licence texts live only in each package and the banners the bundles keep.
 - **T7, a card opened and closed leaves nothing behind.** Left:

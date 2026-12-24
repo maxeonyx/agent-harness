@@ -25,7 +25,7 @@ state() {
 # matching $2 (a fork's log starts with its parent's context).
 told() { drive log "$1" --full | sed -n "/${2:-.}/,\$p" | grep -o '\[harness\] Max wrote to you[^"]*\|Started `[^`]*` ([^)]*) in the background[^"]*\|Your turn ended, but[^"]*' | sort -u; }
 repo=$PWD/.drive.ignore/chat-turns/repo
-demos/brain/scratch.sh "$repo" >/dev/null
+mkdir -p "$repo"
 bg() { printf 'tool bash {"command": "sleep %s; echo %s done", "background": "%s"}' "$2" "$1" "$1"; }
 
 chat=$(drive chat chat "$repo" "$(bg job 10)

@@ -327,7 +327,7 @@ function codeTones(p, root) {
 // How far the soft veil goes toward the veil's colour (0: the clamp alone).
 const SOFT = 0.85;
 // Everything the window sets for its veils over a painting (card.css reads it), so the face and
-// theme-check draw the same thing: the veil at the painting's own hue where the text runs; the
+// demos/themes draw the same thing: the veil at the painting's own hue where the text runs; the
 // gutter it fades across (`--veil-g`, none under GUTTER, where it runs off the window's edges instead);
 // the marks' tones held against it; and the soft veil under it, a screen (or multiply) toward the same
 // colour that lifts the painting's darks (or dims its lights) most of the way while keeping their
@@ -414,7 +414,7 @@ export async function load(name) { return (await import(`./theme-${name}.js`)).d
 
 // Dress an element (the chat window's card) in a theme: its tokens as the language's CSS custom properties,
 // and its display face, loaded from the face's files. Resolves once the face is ready, so text measured
-// after it (dev/theme-check.mjs) is set in it. A ground that letters (Harbour's soundings) paints in
+// after it (demos/themes/themes.mjs) is set in it. A ground that letters (Harbour's soundings) paints in
 // the copy paint-worker.js loads for itself.
 export async function wear(el, theme) {
   const p = theme.palette, d = theme.display, s = el.style;
