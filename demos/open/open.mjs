@@ -128,11 +128,13 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
   check("a program changes part of it, and its agent is told", edited.includes("Staged: 1 line added, 1 removed."), edited);
   check("read page gives it back", page.includes("Bluey, $& all."), page);
   check("read max:… gives Max's words", said.includes(words), said);
-  check("read chat:… gives that chat", other.includes("Noted."), other);
+  check("read chat:… gives that chat, with a line for each call", other.includes("Noted.") && /→ find \(`call:\w+`\): /.test(other), other);
   check("read skill:… gives the skill", skill.length > 200, skill);
   check(files ? "read of a file gives its line" : "read of a file says it has no files",
     files ? /2\ttwo/.test(missing) : missing.includes("no file tools"), missing);
   const call = page.match(/call:\w+/)?.[0];
+  const [theirs] = await say(start("max-advocate", "-", "say Noted."), tool("read", { path: call }));
+  check("another chat opens a call by the label it read there", theirs.includes("Bluey, $& all."), theirs);
   if (files) {
     const [early] = await say(chat, tool("read", { path: "page:shown" }));
     check("page:shown says he has not been shown one", early.includes("has not been shown"), early);

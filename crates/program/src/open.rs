@@ -384,7 +384,9 @@ fn shown(lines: &[&str], first: usize) -> String {
 }
 
 /// An earlier call's whole output, headed by what the call was: one `task`
-/// or an agent under it made, or one in the context `task` was forked with.
+/// or an agent under it made, or one in the context `task` was forked with,
+/// or else, for a task that can read any chat, where it finds their labels,
+/// anyone's.
 /// Of a command still running, what it has printed, as `so_far` gives it.
 pub fn output(
     state: &State,
@@ -403,12 +405,14 @@ pub fn output(
     let seen = |id: CallId| {
         under(state, id, task.id) || state.origin(id).is_some_and(|e| context.contains(&e))
     };
+    let reads_chats = (task.context()).is_some_and(|c| c.binding.limb(CONTEXT).is_some());
     let (call, record) = (state.labelled(&label))
-        .filter(|(id, _)| seen(*id))
-        .max_by_key(|(id, _)| *id)
-        .ok_or(format!(
-            "no call of yours, or of an agent you started, is labelled `{label}`"
-        ))?;
+        .filter(|(id, _)| reads_chats || seen(*id))
+        .max_by_key(|(id, _)| (seen(*id), *id))
+        .ok_or_else(|| match reads_chats {
+            true => format!("no call is labelled `{label}`"),
+            false => format!("no call of yours, or of an agent you started, is labelled `{label}`"),
+        })?;
     let Some(outcome) = record.outcome() else {
         let on_a_limb = (record.dispatched).filter(|d| d.first_to.is_some());
         let (sent, printed) =

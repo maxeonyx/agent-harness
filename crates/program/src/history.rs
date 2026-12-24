@@ -1,7 +1,9 @@
 //! The `history` tool set, which the brain offers: reading the harness's
 //! chats, every agent's and Max's words in them. `find` lists where some
 //! words were said, newest first, with when; `context`, which `read` runs
-//! ([`crate::open`]), shows one chat as text, from its end. The face's `/find` searches the same [`Index`].
+//! ([`crate::open`]), shows one chat as text, from its end back through what
+//! its compactions replaced, with a line for each call. The face's `/find`
+//! searches the same [`Index`].
 //!
 //! What is searched is each message's text blocks, Max's and the agents';
 //! tool inputs and results are not what was said. Each task is searched in
@@ -18,9 +20,10 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 
+use harness_core::call::{Caller, Outcome};
 use harness_core::context::{Entry, EntryId, Rendered, Role};
 use harness_core::delivery::Content;
-use harness_core::id::{Digest, LimbId, TaskId, Timestamp, ValueId, WORDS, canonical};
+use harness_core::id::{CallId, Digest, LimbId, TaskId, Timestamp, ValueId, WORDS, canonical};
 use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
@@ -32,7 +35,7 @@ use serde_json::{Value, json};
 
 use crate::letters::{bare, whence};
 use crate::meta;
-use crate::open::opener;
+use crate::open::{self, opener};
 use crate::render::{blocks, label, text};
 use crate::said::said;
 
@@ -48,8 +51,8 @@ const BEFORE: usize = 60;
 const AFTER: usize = 100;
 /// About how much of a chat one `context` shows, in characters.
 const PAGE: usize = 40_000;
-/// How much of a tool's input or result `context` shows.
-const TOOL: usize = 400;
+/// How much of a call's input `context` shows, where it has no summary.
+const ASKED: usize = 120;
 /// How much of the message Max was answering `context` shows with his
 /// words, from its end: enough to read a "yes" by.
 const ANSWERED: usize = 600;
@@ -509,7 +512,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         (_, Ok(entry)) => {
             let task = (state.tasks())
                 .filter_map(|t| Some((t.id, t.head()?)))
-                .find(|(_, head)| holding(state, *head, entry).is_some())
+                .find(|(_, head)| back(state, *head).any(|(id, _)| id == entry))
                 .map(|(task, _)| task)
                 .ok_or(format!("no chat holds the entry `{at}`"))?;
             (task, entry)
@@ -535,23 +538,26 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
             (newest.id, head)
         }
     };
-    let chain = state.context(head);
-    let dates = dates(state, &chain);
     let mut shown = Vec::new();
     let mut size = 0;
     let mut earlier = None;
-    for (i, (id, entry)) in chain.iter().enumerate().rev() {
+    let mut at = None;
+    for (id, entry) in back(state, head) {
+        at = own_date(state, id).or(at);
         let Entry::Message { message, .. } = entry else {
             continue;
         };
-        let body = rendered(&read(message.content).unwrap_or_default());
+        let body = told(state, read, id, message.content);
+        if body.is_empty() {
+            continue;
+        }
         if size > 0 && size + body.len() > PAGE {
-            earlier = Some(*id);
+            earlier = Some(id);
             break;
         }
         size += body.len();
-        let when = dates[i].map_or_else(|| "undated".to_owned(), local);
-        shown.push(format!("— {} · {when}\n{body}", message.role.as_str()));
+        let when = at.map_or_else(|| "undated".to_owned(), local);
+        shown.push((format!("— {} · {when}", message.role.as_str()), body));
     }
     shown.reverse();
     let mut said = format!("{}, up to entry {head}:{others}", chat(state, task));
@@ -561,7 +567,16 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
             shown.len()
         ));
     }
-    Ok(blocks(&[text(&said), text(&shown.join("\n\n"))]))
+    let mut chat = String::new();
+    let mut under = "";
+    for (heading, body) in &shown {
+        if heading != under {
+            chat.push_str(&format!("\n{heading}\n"));
+            under = heading;
+        }
+        chat.push_str(&format!("{body}\n"));
+    }
+    Ok(blocks(&[text(&said), text(chat.trim())]))
 }
 
 /// What a call names: its `path`, or, as a context from before
@@ -768,78 +783,108 @@ fn chat(state: &State, task: TaskId) -> String {
 
 /// When `entry` of `task`'s chat was said.
 fn dated(state: &State, task: TaskId, entry: EntryId) -> Option<Timestamp> {
-    let (chain, i) = holding(state, state.task(task)?.head()?, entry)?;
-    dates(state, &chain)[i]
-}
-
-/// The context that holds `entry`, and its place in it: the one ending at
-/// `head`, or the newest of those its compactions replaced.
-fn holding(
-    state: &State,
-    head: EntryId,
-    entry: EntryId,
-) -> Option<(Vec<(EntryId, &Entry)>, usize)> {
-    let mut next = Some(head);
-    while let Some(head) = next {
-        let chain = state.context(head);
-        if let Some(i) = chain.iter().position(|(id, _)| *id == entry) {
-            return Some((chain, i));
+    let mut at = None;
+    for (id, _) in back(state, state.task(task)?.head()?) {
+        at = own_date(state, id).or(at);
+        if id == entry {
+            return at;
         }
-        next = (chain.iter().rev()).find_map(|(id, _)| Some(state.compacted(*id)?.from));
     }
     None
 }
 
-/// When each entry of a chain was said: a response when it came, anything
-/// else when the request that sent it was made, which is that of the
-/// first entry after it that has a date.
-fn dates(state: &State, chain: &[(EntryId, &Entry)]) -> Vec<Option<Timestamp>> {
-    let mut next = None;
-    let mut out: Vec<_> = (chain.iter().rev())
-        .map(|(id, _)| {
-            let own = match state.response(*id) {
-                Some(r) => Some(r.ended.as_ref().map_or(r.sent.at, |e| e.at.at)),
-                None => state.request(*id).map(|r| r.sent.at),
-            };
-            next = own.or(next);
-            next
+/// The entries up to `head`, latest first, and on through those each
+/// compaction replaced.
+fn back(state: &State, head: EntryId) -> impl Iterator<Item = (EntryId, &Entry)> {
+    let at = |id| Some((id, state.entry(id)?));
+    std::iter::successors(at(head), move |(id, entry)| {
+        at(match state.compacted(*id) {
+            Some(compacted) => compacted.from,
+            None => entry.parent()?,
         })
-        .collect();
-    out.reverse();
-    out
+    })
 }
 
-/// A message's content as text: its text blocks whole, each tool use and
-/// result cut short, thinking left out.
-fn rendered(content: &[u8]) -> String {
-    let blocks: Vec<Value> = serde_json::from_slice(content).unwrap_or_default();
-    let shown: Vec<String> = blocks
-        .iter()
-        .filter_map(|b| {
-            let kind = b["type"].as_str().unwrap_or("");
-            Some(match kind {
-                "text" => b["text"].as_str()?.to_owned(),
-                "thinking" | "redacted_thinking" => return None,
-                "tool_use" | "server_tool_use" => {
-                    let name = b["name"].as_str().unwrap_or("");
-                    format!("→ {name} {}", cut(&b["input"].to_string(), TOOL))
-                }
-                "tool_result" => {
-                    let said = match &b["content"] {
-                        Value::String(s) => s.clone(),
-                        Value::Array(parts) => (parts.iter())
-                            .filter_map(|p| p["text"].as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                        _ => String::new(),
-                    };
-                    format!("← {}", cut(&said, TOOL))
-                }
-                kind => format!("[{kind}]"),
+/// When an entry was said, where it says so itself: a response when it came,
+/// what a compaction packed, and the report after it, when it was packed.
+/// Anything else was said when the request that sent it was made, which, if
+/// it isn't the entry's own, is that of the first after it with a date.
+fn own_date(state: &State, id: EntryId) -> Option<Timestamp> {
+    if let Some(r) = state.response(id) {
+        return Some(r.ended.as_ref().map_or(r.sent.at, |e| e.at.at));
+    }
+    if let Some(r) = state.request(id) {
+        return Some(r.sent.at);
+    }
+    let packed = (state.compacted(id))
+        .or_else(|| state.compacted(state.entry(id)?.parent()?))?
+        .by?;
+    Some(state.call(packed)?.made.at)
+}
+
+/// What the message `id` says: its words, and a line for each call it made.
+/// What a call gave is left out, since `read` opens it by the call's label.
+fn told(state: &State, read: Read, id: EntryId, content: ValueId) -> String {
+    let content = read(content).unwrap_or_default();
+    let blocks: Vec<Value> = serde_json::from_slice(&content).unwrap_or_default();
+    let spans = (state.request(id).map(|r| &r.call.renders))
+        .or_else(|| state.compacted(id).map(|c| &c.renders));
+    let mut from: Vec<Option<&Rendered>> = (spans.into_iter().flatten())
+        .flat_map(|s| std::iter::repeat_n(Some(&s.from), s.blocks))
+        .collect();
+    // The request appended other messages before this one.
+    if from.len() != blocks.len() {
+        from = vec![None; blocks.len()];
+    }
+    let calls = state.response(id).map_or(&[][..], |r| &r.calls);
+    let made = |tool_use: &Value| {
+        calls.iter().copied().find(|c| {
+            (state.call(*c)).is_some_and(|r| match &r.call.caller {
+                Caller::Agent { tool_use: id, .. } => *tool_use == *id.0,
+                _ => false,
             })
         })
+    };
+    let said: Vec<String> = (blocks.iter().zip(from))
+        .filter_map(|(b, from)| match (b["type"].as_str()?, from) {
+            (_, Some(Rendered::Call(call))) => match state.call(*call)?.call.caller {
+                Caller::Max { .. } => Some(format!("Max's {}", called(state, read, *call)?)),
+                _ => None,
+            },
+            ("text", _) => Some(b["text"].as_str()?.to_owned()),
+            ("tool_use", _) => match made(&b["id"]) {
+                Some(call) => Some(format!("→ {}", called(state, read, call)?)),
+                None => Some(format!("→ {}", b["name"].as_str()?)),
+            },
+            ("tool_result" | "thinking" | "redacted_thinking", _) => None,
+            (kind, _) => Some(format!("[{kind}]")),
+        })
         .collect();
-    shown.join("\n")
+    said.join("\n")
+}
+
+/// A call in a line: its tool, its label, how it ended unless it completed,
+/// and what its agent said it was for.
+fn called(state: &State, read: Read, call: CallId) -> Option<String> {
+    let record = state.call(call)?;
+    let ended = match record.outcome() {
+        Some(Outcome::Completed(_)) => "",
+        Some(Outcome::Failed(_) | Outcome::Refused { .. }) => ", failed",
+        Some(Outcome::Interrupted { .. }) => ", stopped",
+        Some(Outcome::Unknown) => ", its outcome unknown",
+        None => ", still running",
+    };
+    let values = |v| read(v).unwrap_or_default();
+    let input = values(record.call.input);
+    let why = serde_json::from_slice::<Value>(&input)
+        .ok()
+        .and_then(|i| Some(i["summary"].as_str()?.to_owned()))
+        .unwrap_or_else(|| cut(&String::from_utf8_lossy(&input), ASKED));
+    Some(format!(
+        "{} (`{}`{ended}): {why}",
+        open::named(&record.call, &values),
+        call.label()
+    ))
 }
 
 /// `s` cut to about `n` chars.

@@ -36,10 +36,6 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 - **Words the importer can't yet tell apart** (`crates/limb-transcripts`). In OpenCode, a program's run from before April 2026 with words of its own each time reads as Max's, and his own opening words typed the same way three times ("hi") are held out, as is a slash command's expansion that opens three sessions. In Claude Code, a message he queued and then withdrew reads as said. `/words` lists what is held out until he says a send was him (`Attributed`), which no page offers.
 - **A change that is undone after an agent was told of it is never told as undone.** `State::stale` says nothing of a resource back at the version the context opened with, so the agent goes on with the change. From reading, not seen; for a role, a file or a skill alike. The fix is in `crates/core`, so batch it.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs`).
-- **`read` of `chat:NAME` shows a finished agent's words but not its calls,** so the agent that started it can't see what it did.
-- **What a program's `wait` read comes to the agent again as a message** once the program ends.
-- **A command written after one that reaches its time limit moves to the background with it,** though it has not started.
-- **A resumed agent reads its source files again,** since its package leaves them out: about 115,000 tokens written in the one case read (24 Dec 2026).
 
 ## Roles, agents and limbs (S4)
 
