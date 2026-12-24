@@ -40,13 +40,14 @@ export function rested() {
 // The box read `text`, said on `on`, and now reads `put` for its `cut`
 // letters at `at`, which he `spoke`, after a `rest`, or typed.
 export function came(text, on, at, cut, put, { spoke = false, rest = false } = {}) {
-  const grew = put.length - cut;
-  for (const m of marks) if (m.at >= at + cut) m.at += grew; else if (m.at > at) m.at = Math.min(m.at, at + put.length);
+  const grew = put.length - cut, words = [...put.matchAll(/\s*\S+/g)];
+  const past = (n) => text.slice(at, n).split(/\s+/).filter(Boolean).length;
+  // One within the change stays past as many words, never within one.
+  for (const m of marks) if (m.at >= at + cut) m.at += grew; else if (m.at > at) m.at = at + (words[past(m.at)]?.index ?? put.length);
   if (blank(text)) { marks = []; return; }
   if (!blank(text.slice(at + cut))) return;
   // The last words changed are not new ones: what is new is past as many.
-  const had = text.slice(at, at + cut).split(/\s+/).filter(Boolean).length;
-  const [fresh] = [...put.matchAll(/\s*\S+/g)].slice(had);
+  const fresh = words[past(at + cut)];
   if (!fresh) return;
   const now = onNow(spoke);
   // He may type his next sentence with no space before it.
