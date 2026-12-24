@@ -85,6 +85,9 @@ else
         engineer=$(say standing engineer "$clone" "$(cat "$here/errors.md")" | sed -n 's/^chat //p') || exit 1
         echo "$engineer" >"$state/engineer"
         said=$(say notice "$engineer" "$from" "$text") || exit 1
+        # Its mandate came through Max's tab, and is not his words.
+        say attribute "harness.local/chat:$engineer" "$engineer" program:dev/tell --because "it is dev/errors.md" >/dev/null ||
+            echo "could not mark $engineer's mandate as dev/tell's" >&2
     fi
     [[ $said == *included* ]] || exit 1
 fi

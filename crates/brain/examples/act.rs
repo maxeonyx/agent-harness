@@ -42,11 +42,12 @@
 //!                         role's model
 //! act PORT shown TASK     Say the finished task TASK was on Max's screen,
 //!                         as the page does
-//! act PORT attribute SESSION [ENTRY] WHO
+//! act PORT attribute SESSION [ENTRY] WHO [--because WHY]
 //!                         Say whose the sends in SESSION (an outside
 //!                         thing: `opencode.box/session:ses_1`) are, or
 //!                         its send ENTRY's (`/words` gives both): `max`,
-//!                         `agent`, `unknown` or `program:NAME`
+//!                         `agent`, `unknown` or `program:NAME`; by his
+//!                         own word, unless WHY is the evidence
 //! ```
 //!
 //! It prints `included` (for a chat, `chat <id>`), or `refused: <why>` and
@@ -66,7 +67,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT rename TASK NAME | act PORT effort TASK LEVEL | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT rename TASK NAME | act PORT effort TASK LEVEL | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO [--because WHY]"
         );
         exit(2)
     };
@@ -201,12 +202,14 @@ fn main() {
                     facts: vec![harness_core::fact::Fact::Shown(task)],
                 })
             }
-            [attribute, session, rest @ ..]
-                if attribute == "attribute" && (1..=2).contains(&rest.len()) =>
-            {
+            [attribute, session, rest @ ..] if attribute == "attribute" => {
                 use harness_core::words::{Attributed, Who, Whose};
                 let Ok(session) = session.parse() else {
                     usage()
+                };
+                let (rest, evidence) = match rest {
+                    [rest @ .., because, why] if because == "--because" => (rest, why.as_str()),
+                    _ => (rest, "Max said so at a tab"),
                 };
                 let (entry, who) = match rest {
                     [entry, who] => (Some(entry.clone()), who),
@@ -229,7 +232,7 @@ fn main() {
                         entry,
                         whose: Whose {
                             who,
-                            evidence: "Max said so at a tab".into(),
+                            evidence: evidence.into(),
                         },
                         by: harness_core::outside::Performer::Max,
                     })],
