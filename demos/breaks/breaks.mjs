@@ -26,7 +26,8 @@
 // clone's build, or `--build`'s (or HARNESS_BUILD's), a stored one, and moves
 // onto the same with a byte more, so another build. A fault reaches only this
 // brain's processes, found by the mark in their environment, and faults.c
-// fakes the disk and the clock for them alone. About a minute a seed.
+// fakes the disk and the clock for them alone. About a minute a seed; one not
+// finished five minutes after its `--for` fails, saying where it was.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -47,7 +48,13 @@ const [first, count = "1"] = args;
 
 const dir = path.join(repo, ".drive.ignore", name);
 const file = (f) => path.join(dir, f);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// How long a seed may take. Every loop here sleeps, so each ends there.
+const LIMIT = 300 + length;
+let deadline = Infinity;
+const sleep = async (ms) => {
+  if (Date.now() > deadline) throw new Error(`out of time: not finished in ${LIMIT} s`);
+  await new Promise((r) => setTimeout(r, ms));
+};
 
 // The build it runs, and the same with a byte more, so another.
 const [build, other] = ["a", "b"].map((which) => `${dir}.${which}`);
@@ -190,7 +197,7 @@ function plan(seed, ledger, dirs) {
 
 // ─── A brain, and what happens to it ──────────────────────────────────────
 
-const MARK = `HARNESS_OWNER_drive_${name}_`;
+const MARK = `HARNESS_OWNER_drive_${name}_`.replace(/\W/g, "_"); // As dev/drive.mjs names it.
 // The processes of the brain's: `{pid, args}` each, commands included.
 function processes() {
   return fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).flatMap((pid) => {
@@ -248,7 +255,7 @@ function lose() {
   }
 }
 
-async function run(seed) {
+async function run(seed, said) {
   await drive("down", "--wipe");
   fs.rmSync(`${dir}.synced`, { recursive: true, force: true });
   fs.mkdirSync(`${dir}.synced`, { recursive: true });
@@ -261,7 +268,7 @@ async function run(seed) {
   fs.writeFileSync(ledger, "");
 
   const began = Date.now();
-  const said = [];
+  deadline = began + LIMIT * 1000;
   const note = (line) => { const l = `${((Date.now() - began) / 1000).toFixed(1).padStart(6)}  ${line}`; said.push(l); if (verbose) console.log(l); };
   let events = plan(seed, ledger, dirs);
   if (only) events = events.filter((e) => only.includes(e.i) || e.i === events.find((e) => e.what === "chat").i);
@@ -428,8 +435,7 @@ async function run(seed) {
   const log = fs.readFileSync(file("brain.log"), "utf8").split("\n");
   const kinds = new Map();
   log.forEach((text, i) => { const c = classify(text, log[i + 1]); if (c?.kind) { const k = `${c.kind}: ${c.signature}`; kinds.set(k, (kinds.get(k) ?? 0) + 1); if (c.kind === "panic" || (c.kind === "refusal" && !text.includes("scripted: no"))) wrong.push(`${c.kind}: ${c.example.slice(0, 400)}`); } });
-  fs.writeFileSync(file("run.txt"), `${said.join("\n")}\n`);
-  return { wrong, kinds, said, events: events.map((e) => `${e.i} ${e.at} ${e.what}`) };
+  return { wrong, kinds, events: events.map((e) => `${e.i} ${e.at} ${e.what}`) };
 }
 
 // What the brain's records say of its calls and deliveries, against what ran.
@@ -525,12 +531,17 @@ let bad = 0;
 const signatures = new Map();
 for (let seed = Number(first ?? 1); seed < Number(first ?? 1) + Number(count); seed++) {
   const started = Date.now();
-  const { wrong, kinds, said, events } = await run(seed);
-  const facts = `${wrong.facts} facts, ${wrong.calls ?? 0} commands (${wrong.unknown ?? 0} unknown, ${wrong.late ?? 0} late), ${wrong.requests} requests, ${wrong.refused?.length ?? 0} refused`;
+  const said = [];
+  const { wrong, kinds, events } = await run(seed, said).catch(async (e) => {
+    await drive("down");
+    return { wrong: [`${e.stack}\n     It was at:\n${said.slice(-8).join("\n")}`], kinds: new Map(), events: [] };
+  });
+  const facts = `${wrong.facts ?? 0} facts, ${wrong.calls ?? 0} commands (${wrong.unknown ?? 0} unknown, ${wrong.late ?? 0} late), ${wrong.requests ?? 0} requests, ${wrong.refused?.length ?? 0} refused`;
   console.log(`${wrong.length ? "FAIL" : "ok  "} seed ${seed}: ${facts}, ${((Date.now() - started) / 1000).toFixed(0)} s; ${events.filter((e) => !/ (chat|say)$/.test(e)).map((e) => e.split(" ").slice(2).join(" ")).join(", ")}`);
   for (const [k, n] of kinds) signatures.set(k, (signatures.get(k) ?? 0) + n);
   if (wrong.length) {
     bad++;
+    fs.writeFileSync(file("run.txt"), `${said.join("\n")}\n`);
     for (const w of [...new Set(wrong)].slice(0, 12)) console.log(`     ${w}`);
     const kept = `${dir}-${seed}`;
     fs.rmSync(kept, { recursive: true, force: true });
