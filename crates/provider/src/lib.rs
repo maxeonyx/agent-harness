@@ -92,7 +92,7 @@ pub use response::{ToolUse, tool_uses};
 pub use scripted::{SCRIPTED, scripted};
 pub use search::{Found, Link};
 
-use harness_core::model_call::ModelCall;
+use harness_core::model_call::{ModelCall, Usage};
 use harness_core::role::Effort;
 
 /// A model on offer, as a face lists it and a role file may name it.
@@ -171,6 +171,27 @@ pub fn context_window(model: &str) -> u64 {
         true => 200_000,
         false => 1_000_000,
     }
+}
+
+/// What a response cost, in dollars at the API's list prices per million
+/// tokens. The plan charges by them too: with nothing else on the account,
+/// its 5-hour window rose a percent for every $4.75 of this, within 3% over
+/// a night of 2,600 responses (22 Dec 2026). How many dollars a percent is
+/// has doubled since, so only shares of it can be told from this.
+pub fn price(model: &str, usage: &Usage) -> f64 {
+    let (input, read) = match family(model) {
+        "fable" | "mythos" => (8.0, 0.2),
+        "sonnet" => (2.0, 0.1),
+        "haiku" => (0.1, 0.01),
+        _ => (4.0, 0.2),
+    };
+    let tokens = |n: u64| n as f64 / 1e6;
+    input
+        * (tokens(usage.input)
+            + 1.25 * tokens(usage.cache_write_short)
+            + 2.0 * tokens(usage.cache_write_long)
+            + 5.0 * tokens(usage.output))
+        + read * tokens(usage.cache_read)
 }
 
 /// Why a request was not sent.

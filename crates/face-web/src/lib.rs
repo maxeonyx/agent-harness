@@ -674,6 +674,15 @@ impl<S: Source> Face<S> {
                     Body::Now,
                 )
             }
+            "/used" => {
+                let used = view::used(&self.read().clone());
+                http::respond(
+                    &mut stream,
+                    "application/json",
+                    used.to_string().as_bytes(),
+                    Body::Now,
+                )
+            }
             "/words" => {
                 let held = view::held(&self.read(), &|id| self.source.value(id));
                 http::respond(

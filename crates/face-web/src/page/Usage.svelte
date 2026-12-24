@@ -2,12 +2,13 @@
   The plan's usage, at the left of the bar under the map. The gauges are one
   button: a click asks the provider for a reading, a call Max makes like any
   other, settled in band. Hovering or focusing them shows each window and how
-  fresh the numbers are. While the account is limited they read only when it
+  fresh the numbers are, and which chats used what this harness did of each.
+  While the account is limited they read only when it
   lifts; while the harness is signed out, a button to sign in stands in their
   place.
 -->
 <script>
-  import { clock, fail, when } from "./base.js";
+  import { clock, fail, getJson, when } from "./base.js";
   import { now } from "./clock.js";
   import { shown } from "./shown.svelte.js";
   import { act, digest } from "./tab.js";
@@ -36,6 +37,17 @@
     asked = false;
   }
 
+  // Which chats used what this harness did, asked for as he looks: the
+  // largest few, and the rest as one.
+  const MOST = 5;
+  let used = $state([]);
+  const look = async () => { used = await getJson("/used", "reading what used the plan", used); };
+  const chats = $derived.by(() => {
+    const named = used.filter((c) => c.name && Math.max(c.five_hour, c.seven_day) >= .005).slice(0, MOST);
+    const rest = used.filter((c) => !named.includes(c)), sum = (of) => rest.reduce((n, c) => n + c[of], 0);
+    return rest.length ? [...named, { name: rest.length > 1 ? `${rest.length} more` : rest[0].name, five_hour: sum("five_hour"), seven_day: sum("seven_day") }] : named;
+  });
+
   // Signing the harness in to claude.ai, when it is not: every task waits
   // until it is. The button posts `/login` from a new tab, which begins a
   // sign-in and goes on to claude.ai, and at the same time opens a box here
@@ -53,7 +65,7 @@
   const toBody = (node) => { document.body.append(node); return () => node.remove(); };
 </script>
 
-<span id="usage" class:busy class:signed-out={shown.holdKind === "signedOut"}>
+<span id="usage" role="group" class:busy class:signed-out={shown.holdKind === "signedOut"} onpointerenter={look} onfocusin={look}>
   <button class="gauges" aria-label="Plan usage" aria-describedby="usage-card" onclick={() => refresh().catch((e) => fail("asking for a usage reading", e))}>
     {#if shown.holdKind === "limited"}
       <span class="limited">100% until {when(shown.holdUntil)}</span>
@@ -73,6 +85,16 @@
           <tr><td>{windowName(name)}</td><td class="n">{pct(x.used)}</td><td>{usage.cap?.[name] == null ? "" : `Cap ${usage.cap[name]}%`}</td><td>{resets(x.resets)}</td></tr>
         {/each}
       </tbody></table>
+    {/if}
+    {#if chats.length > 0}
+      <table class="used">
+        <thead><tr><th>This harness's use, by chat</th><th>5-hour</th><th>Weekly</th></tr></thead>
+        <tbody>
+          {#each chats as c (c)}
+            <tr><td>{c.name}</td><td class="n">{pct(c.five_hour)}</td><td class="n">{pct(c.seven_day)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
     {/if}
     <div class="foot"><span class={busy || failed ? "stale" : ""}>{usage?.at ? `As of ${clock(usage.at)}` : "No reading yet"}</span>{busy ? "Refreshing…" : "Click to refresh"}</div>
     {#if failed && !busy}<div class="failed">{failed}</div>{/if}

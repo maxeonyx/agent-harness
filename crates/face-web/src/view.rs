@@ -3,19 +3,18 @@
 //!
 //! Ids are sent as strings: JSON numbers cannot hold them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use harness_core::attention::Folds;
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
-use harness_core::context::EntryId;
-use harness_core::context::{Began, Dep, Legs};
+use harness_core::context::{Began, Dep, Entry, EntryId, Legs};
 use harness_core::delivery::Content;
 use harness_core::fact::Author;
 use harness_core::fact::Fact;
 use harness_core::fact::Rejected;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
-use harness_core::model_call::{Ending, ModelCallEvent, Window};
+use harness_core::model_call::{Ending, ModelCall, ModelCallEvent, Quota, Window};
 use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
@@ -306,6 +305,90 @@ fn usage(state: &State, value: Text, brain: Option<LimbId>) -> Value {
         "refreshing": refreshing,
         "failed": failed,
     })
+}
+
+/// Which chats used what this harness did of each of the plan's windows, the
+/// largest first: the share of each, the agents under it counted as its own
+/// up to the next chat, at [`harness_provider::price`]. Shares of what ran
+/// here, since the plan's own number also counts what ran elsewhere. Read
+/// from the state alone, when Max looks.
+pub fn used(state: &State) -> Value {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let mut roots: HashMap<EntryId, Option<&str>> = HashMap::new();
+    let mut model = |call: &ModelCall| -> Option<String> {
+        if call.model.is_some() {
+            return call.model.clone();
+        }
+        let (mut at, mut walked) = (call.base, Vec::new());
+        let root = loop {
+            if let Some(root) = roots.get(&at) {
+                break *root;
+            }
+            walked.push(at);
+            match state.entry(at) {
+                Some(Entry::Root(root)) => break Some(root.model.as_str()),
+                Some(Entry::Message { parent, .. }) => at = *parent,
+                None => break None,
+            }
+        };
+        roots.extend(walked.into_iter().map(|id| (id, root)));
+        root.map(str::to_owned)
+    };
+    let chat = |of: TaskId| {
+        std::iter::successors(Some(of), |t| state.owner(*t))
+            .filter(|t| state.task(*t).is_some_and(|t| t.mode == Mode::UserFacing))
+            .chain([of])
+            .next()
+    };
+    let quota = state.quota().and_then(|e| e.quota.as_ref());
+    let mut chats: BTreeMap<TaskId, [f64; 2]> = BTreeMap::new();
+    for (i, hours, of) in [
+        (0, 5, (|q| &q.five_hour) as fn(&Quota) -> &Option<Window>),
+        (1, 7 * 24, |q| &q.seven_day),
+    ] {
+        let Some(resets) = quota.and_then(|q| of(q).as_ref()?.resets) else {
+            continue;
+        };
+        let within: Vec<_> = (state.model_calls())
+            .filter_map(|(_, record)| Some((&record.call, record.ended.as_ref()?)))
+            .filter(|(_, ended)| ended.at.at.0 >= resets.0 - hours * HOUR)
+            .collect();
+        // Max can have a window emptied before its time: its reading falls,
+        // further than two responses at once disagree.
+        let reading = |ended: &Ended| of(ended.quota.as_ref()?).as_ref().map(|w| w.used);
+        let mut before = 0.0;
+        let mut emptied = 0;
+        for (n, (_, ended)) in within.iter().enumerate() {
+            let Some(now) = reading(ended) else { continue };
+            if now < before - 0.1 {
+                emptied = n;
+            }
+            before = now;
+        }
+        let mut all = 0.0;
+        for (call, ended) in &within[emptied..] {
+            let (Some(usage), Some(chat)) = (ended.usage, chat(call.task)) else {
+                continue;
+            };
+            let cost = harness_provider::price(&model(call).unwrap_or_default(), &usage);
+            all += cost;
+            chats.entry(chat).or_default()[i] += cost;
+        }
+        for shares in chats.values_mut().filter(|_| all > 0.0) {
+            shares[i] /= all;
+        }
+    }
+    let mut chats: Vec<_> = chats.into_iter().collect();
+    chats.sort_by(|(_, a), (_, b)| b[0].max(b[1]).total_cmp(&a[0].max(a[1])));
+    (chats.iter())
+        .map(|(id, [five_hour, seven_day])| {
+            json!({
+                "name": state.task(*id).map(|t| &t.name),
+                "five_hour": five_hour,
+                "seven_day": seven_day,
+            })
+        })
+        .collect()
 }
 
 /// The text of a content array's text blocks.

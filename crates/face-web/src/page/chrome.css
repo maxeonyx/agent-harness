@@ -28,6 +28,10 @@
   .pop td { padding: .1em 1.1em .1em 0; }
   .pop td:last-child { padding-right: 0; }
   .pop td.n { color: var(--ink); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  .pop .used { margin-top: .35em; padding-top: .35em; border-top: 1px solid var(--line); border-collapse: separate; border-spacing: 0; }
+  .pop .used th { padding: 0 1.1em .1em 0; font-weight: normal; text-align: right; color: var(--faint); }
+  .pop .used :is(th, td):first-child { max-width: 13.5em; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+  .pop .used :is(th, td):last-child { padding-right: 0; }
   .pop .foot { display: flex; justify-content: space-between; gap: 1.2em; }
   .pop table:not(:empty) + .foot { margin-top: .35em; padding-top: .35em; border-top: 1px solid var(--line); }
   .pop .stale { color: var(--faint); }
