@@ -509,11 +509,12 @@ export async function renderLog(t) {
     s.shown = true;
     s.landing = land(s, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
   } else if (drawn) {
-    // Its page can come after its log, on a link still opening, or be the
-    // first the chat has: it opens at its top then too, if he is still at the
-    // chat's end. A version that comes while the chat is open leaves him where
-    // he is, and his next page is what its turns were for.
-    if (next || fresh && (first || !s.shown) && end) { toSheet(); atEnd = endShown(); }
+    // Its page can come after its log, on a link still opening: it opens where
+    // his reading starts then too, if he is still at the chat's end. The first
+    // page the chat has does as well. A version that comes while the chat is
+    // open leaves him where he is, and his next page is what its turns were for.
+    if (next || fresh && first && end) { toSheet(); atEnd = endShown(); }
+    else if (!s.shown && end) { toStart(t); atEnd = endShown(); }
     if (next || first && end) unseen(s, 0);
     if (fresh) sheetSeen();
     s.shown ||= tab.answered && tab.asked === null;
