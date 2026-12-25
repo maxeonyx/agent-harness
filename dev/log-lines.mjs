@@ -10,9 +10,10 @@ export const wanted = String.raw`^(harness-brain|harness-store|thread '|limb \S+
 // link ending with its brain, by a reset too; and systemd's account of a
 // relaunch, which hands the unit from one process to the next; and a step of the
 // brain's loop that waited long for the disk or the CPU, or computed for less than
-// a second, which may be the machine's doing (crates/brain/src/laps.rs). A limb's `superseded by build` lines are
+// a second, which may be the machine's doing (crates/brain/src/laps.rs); and the
+// face refusing a name another site could point here, which tells whoever asked. A limb's `superseded by build` lines are
 // not among them: each says why it cannot move onto the new build.
-const ordinary = /^(harness-brain: (shut down|stopped for good, so its limbs stop too|SIG\w+(: shutting down| again: stopping now)|handed over|kept a seed of its state in |gave up a seed of its state |page health in tab |held up for |everyone waited while it computed for 0\.)|harness-store: .*: stored the record after |limb \S+: (its link ended$|the link: Connection reset by peer |harness-limb: SIG\w+: shutting down)|\S+\.service: (Sent signal |Supervising process |Consumed ))/;
+const ordinary = /^(harness-brain: (shut down|stopped for good, so its limbs stop too|SIG\w+(: shutting down| again: stopping now)|handed over|kept a seed of its state in |gave up a seed of its state |page health in tab |held up for |the face refused ".*", asked for |everyone waited while it computed for 0\.)|harness-store: .*: stored the record after |limb \S+: (its link ended$|the link: Connection reset by peer |harness-limb: SIG\w+: shutting down)|\S+\.service: (Sent signal |Supervising process |Consumed ))/;
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {
