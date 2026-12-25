@@ -520,13 +520,10 @@ export function buildCompose(id) {
   row.append(el("span", "dock"), el("span", "picks"), el("span", "status"), el("span", "tune"));
   wrap.append(el("div", "others"), line, row);
   compose.append(wrap);
-  // What is chosen, pasted or dropped in is attached.
+  // What is chosen or pasted in is attached.
   clip.onclick = () => file.click();
   file.onchange = () => { attach(id, [...file.files]); file.value = ""; };
   box.addEventListener("paste", (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); attach(id, fs); } });
-  wrap.addEventListener("dragover", (e) => { e.preventDefault(); wrap.classList.add("drop"); });
-  wrap.addEventListener("dragleave", () => wrap.classList.remove("drop"));
-  wrap.addEventListener("drop", (e) => { e.preventDefault(); wrap.classList.remove("drop"); attach(id, [...e.dataTransfer.files]); });
   mic.onclick = () => dictate();
   // Neither takes focus: the box keeps it, so the keyboard stays up and
   // the phone's layout doesn't shift under the finger between taps.
@@ -550,6 +547,19 @@ export function buildCompose(id) {
   }
   redraw(id);
 }
+// A file dropped anywhere is attached to the open chat's words; with no box to
+// take it, it is refused, or the browser would leave the harness for the file.
+const dropped = (e) => {
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  const wrap = panel.hidden ? null : $(".box", compose);
+  if (!wrap) e.dataTransfer.dropEffect = "none";
+  wrap?.classList.toggle("drop", e.type === "dragover");
+  if (wrap && e.type === "drop") attach(compose.dataset.key, [...e.dataTransfer.files]);
+};
+addEventListener("dragover", dropped);
+addEventListener("drop", dropped);
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) $(".box", compose)?.classList.remove("drop"); });
 // An agent's finished work is its owner's: Max reads it, and the owner
 // alone continues it. What faced him, he can always continue.
 export const readOnly = (t) => isDone(t) && t.mode === "autonomous";
