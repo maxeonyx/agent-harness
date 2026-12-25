@@ -275,7 +275,8 @@ function figure(f) {
 // in proportion to its shape, so a phone beside a desktop, or a set of
 // thumbnails, fills each row evenly at any width. The row says each one's
 // size (sheet.rs), so its room is there before it is, and the words below it
-// never move as it comes.
+// never move as it comes. It comes as he nears it, a few screens ahead: a page
+// can hold megabytes of pictures, which on a phone hold up all that he sends.
 function pictures(list) {
   const one = list.length === 1;
   const box = el("div", one ? "picture" : "pictures");
@@ -285,6 +286,7 @@ function pictures(list) {
     a.target = "_blank";
     const img = el("img");
     img.onerror = () => fail("loading a picture the brain holds", `${a.pathname} did not load`);
+    img.loading = "lazy";
     img.src = a.href;
     img.alt = i.alt;
     a.append(img);
