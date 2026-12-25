@@ -466,11 +466,15 @@ pub fn find(
         }));
     }
     found.sort_by_key(|f| std::cmp::Reverse(f.at));
+    let newest = match found.len() {
+        ..=LIMIT => String::new(),
+        all => format!(", the newest {LIMIT} of {all} places"),
+    };
     found.truncate(LIMIT);
     if found.is_empty() {
         return Ok(blocks(&[text(&format!("Nothing said holds \"{words}\"."))]));
     }
-    let mut said = format!("Where \"{words}\" was said, newest first:");
+    let mut said = format!("Where \"{words}\" was said, newest first{newest}:");
     for f in found {
         let when = f.at.map_or_else(|| "undated".to_owned(), local);
         let Snippet {

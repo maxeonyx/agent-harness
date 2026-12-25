@@ -22,7 +22,7 @@ use crate::meta;
 use crate::render::Values;
 
 /// How long after the provider last read a context it is read again, and
-/// how long that stays worth trying: the hour it is kept, less time for the
+/// how long that stays worth starting: the hour it is kept, less time for the
 /// request to get there.
 const EVERY: i64 = 55 * 60_000;
 const TRIED_FOR: i64 = 3 * 60_000;

@@ -729,7 +729,8 @@ fn start(content: &str, near: &str) -> Option<usize> {
 /// says how much of it is left out.
 fn budgeted<'a>(lines: impl Iterator<Item = &'a str>, first: usize, numbered: bool) -> String {
     let mut text = String::new();
-    for (n, line) in (first..).zip(lines) {
+    let mut lines = (first..).zip(lines).peekable();
+    while let Some((n, line)) = lines.next() {
         let number = if numbered {
             format!("{n:>6}\t")
         } else {
@@ -742,10 +743,14 @@ fn budgeted<'a>(lines: impl Iterator<Item = &'a str>, first: usize, numbered: bo
                     .find(|&i| line.is_char_boundary(i))
                     .unwrap_or(0);
                 return format!(
-                    "{number}{}\n[line {n} goes on for {} more bytes than a read returns ({} KiB)]",
+                    "{number}{}\n[line {n} goes on for {} more bytes than a read returns ({} KiB){}]",
                     &line[..end],
                     line.len() - end,
-                    READ_BUDGET / 1024
+                    READ_BUDGET / 1024,
+                    match lines.peek() {
+                        Some((next, _)) => format!("; read on with offset {next}"),
+                        None => "; it is the last".into(),
+                    }
                 );
             }
             let on = if numbered {

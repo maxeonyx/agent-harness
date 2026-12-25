@@ -338,7 +338,10 @@ impl Brain {
             if let Some(nth) = n.checked_sub(run::CALLS) {
                 let made = record.calls.get(nth).and_then(|c| state.call(*c));
                 if made.is_none_or(|c| now().0 - c.made.at.0 < run::CALLS_WITHIN) {
-                    return Err(format!("it made more than {} calls in an hour", run::CALLS));
+                    return Err(format!(
+                        "a program may make {} calls in an hour, and these would be more",
+                        run::CALLS
+                    ));
                 }
             }
             let call = Call {

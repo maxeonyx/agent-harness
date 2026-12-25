@@ -12,15 +12,30 @@
   delete at.getYear;
   delete at.setYear;
   at.getTimezoneOffset = () => 0;
-  at.toString = at.toLocaleString = at.toUTCString;
-  at.toDateString = at.toLocaleDateString = function () { return this.toISOString().slice(0, 10); };
-  at.toTimeString = at.toLocaleTimeString = function () { return this.toISOString().slice(11, 19); };
-  // The engine reads a time that names no zone as the machine's own.
-  const zoned = (text) =>
-    /^\s*\d{4}(-\d\d(-\d\d)?)?\s*$|(Z|GMT|UTC|[+-]\d\d:?\d\d)(\s*\(.*\))?\s*$/i.test(text)
-      ? text
-      : /^\s*\d{4}-\d\d-\d\dT/.test(text) ? text.trim() + "Z" : text + " UTC";
-  const parse = (text) => Host.parse(zoned(String(text)));
+  at.toString = at.toUTCString;
+  at.toDateString = function () { return this.toISOString().slice(0, 10); };
+  at.toTimeString = function () { return this.toISOString().slice(11, 19); };
+  for (const part of ["", "Date", "Time"]) {
+    const said = at[`to${part}String`];
+    at[`toLocale${part}String`] = function (_, how) {
+      if (!/^(UTC|GMT)?$/i.test(how?.timeZone ?? "")) {
+        throw new RangeError(`only UTC is known here, not ${how.timeZone}: have a command print the time`);
+      }
+      return said.call(this);
+    };
+  }
+  // The engine reads a time that names no zone as the machine's own, and one
+  // that names a zone it doesn't know as if it named none.
+  const parse = (given) => {
+    const text = String(given).trim().replace(/\s*\([^)]*\)$/, "");
+    if (/^\d{4}(-\d\d(-\d\d)?)?$/.test(text)) return Host.parse(text);
+    const zone = /(Z|GMT|UTC|:\d\d(\.\d+)?\s*(GMT|UTC)?[+-]\d\d:?\d\d)$/i;
+    const words = text.replace(zone, "").match(/[a-z]+/gi) ?? [];
+    const known = /^(T|[AP]M|(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)$/i;
+    if (!words.every((word) => known.test(word)) || /:\d\d(\.\d+)?\s*[+-]\d\d?$/.test(text)) return NaN;
+    if (zone.test(text)) return Host.parse(text);
+    return Host.parse(/^\d{4}-\d\d-\d\dT/.test(text) ? text + "Z" : text + " UTC");
+  };
   function Clockless(...given) {
     if (!new.target || given.length === 0) now();
     if (given.length > 1) return new Host(Host.UTC(...given));

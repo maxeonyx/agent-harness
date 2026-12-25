@@ -1,7 +1,7 @@
 //! Sending a waiting agent's last request again, for no answer, so the
 //! provider keeps its context cached ([`harness_program::warm`]). It is no
-//! turn of the agent's: it moves no task, and one that fails is only logged,
-//! and tried again when the next is due.
+//! turn of the agent's: it moves no task, and one that fails is only logged:
+//! its next request then writes the context to the cache again.
 
 use std::thread;
 

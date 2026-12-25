@@ -366,8 +366,12 @@ fn shown(lines: &[&str], first: usize) -> String {
             let end = (0..=SHOWN).rev().find(|i| line.is_char_boundary(*i));
             let cut = &line[..end.unwrap_or(0)];
             return format!(
-                "{cut}\n[line {n} goes on for {} more bytes than a read returns (64 KiB)]",
-                line.len() - cut.len()
+                "{cut}\n[line {n} goes on for {} more bytes than a read returns (64 KiB); {}]",
+                line.len() - cut.len(),
+                match lines.len() {
+                    1 => "it is the last".into(),
+                    _ => format!("read on with offset {}", n + 1),
+                }
             );
         }
         return format!(

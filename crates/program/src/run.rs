@@ -202,11 +202,12 @@ fn whole(
         Ok(Value::String(text)) => said.push_str(text),
         Ok(value) => said.push_str(&laid(value)),
         Err(why) => {
-            said.push_str(&format!("The program ended: {why}\n"));
             match ran.is_empty() {
-                true => said.push_str("It had made no call."),
-                false => said.push_str(&format!("What it had run:\n{}", ran.join("\n"))),
+                true => said.push_str("It had made no call.\n"),
+                false => said.push_str(&format!("What it had run:\n{}\n", ran.join("\n"))),
             }
+            // Last, where a cut leaves it.
+            said.push_str(&format!("The program ended: {why}"));
         }
     }
     said
