@@ -51,6 +51,7 @@ self.addEventListener("notificationclick", (e) => {
     const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     // Not a file of its that he opened in a tab: only the page opens chats.
     const pages = tabs.filter((c) => new URL(c.url).pathname === "/"), tab = pages.find((c) => c.focused) || pages[0];
+    if (e.action === "later") return tab?.postMessage({ later: id });
     if (!tab) return self.clients.openWindow(`/#${id}`);
     await tab.focus();
     tab.postMessage({ open: id });

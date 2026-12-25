@@ -8,6 +8,14 @@
   #link.unstored:not(.down)::after { content: "The harness can't save: its disk may be full"; }
   @keyframes late { from { opacity: 0; } to { opacity: 1; } }
 
+  /* What is lost within the hour unless Max acts: across every page of his. */
+  #urgent { position: fixed; inset: 0 0 auto; z-index: 45; display: flex; align-items: center; gap: .9em; padding: .7em 1em; background: #b3261e; color: #fff; font-size: 15px; }
+  #urgent[hidden] { display: none; }
+  #urgent .what { flex: 1; min-width: 0; }
+  #urgent b { font: 600 15px var(--serif); margin-right: .5em; }
+  #urgent button { flex: none; padding: .35em .9em; border: 1px solid #ffffff99; border-radius: 999px; background: none; color: #fff; font: inherit; cursor: pointer; }
+  #urgent button.open { background: #fff; color: #b3261e; border-color: #fff; }
+
   /* The map: an endless dotted ground, the world on it. The camera alone
      moves it, never the browser scrolling it to show what has focus: it
      clips, and does not scroll. */

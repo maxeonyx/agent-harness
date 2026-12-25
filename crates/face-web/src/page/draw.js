@@ -5,7 +5,7 @@ import { layer, MARK, session, STATES } from "./blobs.js";
 import { ICON, ROLE } from "./icons.js";
 import { DASH, DASH_GAP, filled, lengths, LIFE, LINE, path } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
-import { notify, renderCorner } from "./chrome.js";
+import { notify, onUrgent, renderCorner, renderUrgent } from "./chrome.js";
 import { go, goesBackTo, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { drawing, past, waker } from "./clock.js";
@@ -699,6 +699,8 @@ async function landed() {
 document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontfaces)) refresh(); });
 whenRelaid(refresh);
 
+const urgentFlips = waker(() => view && render());
+onUrgent(() => render());
 export function render() {
   if (!view) return;
   set($("#empty"), "hidden", view.tasks.length > 0 || !!openId);
@@ -706,6 +708,7 @@ export function render() {
   const q = view.queue || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";
   notify(q);
+  drawing(urgentFlips, () => renderUrgent(openId));
   // The card moves to the task its own goes on as once that has a place: a
   // task the layout being laid will place stays where it is until then.
   const next = openId && openId !== NEW ? successor(openId) : openId;
