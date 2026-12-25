@@ -193,7 +193,8 @@ impl Login {
             let claimed: i64 = tx
                 .query_row("SELECT claimed_until FROM login", [], |row| row.get(0))
                 .map_err(failed)?;
-            if claimed != 0 {
+            // One in the past is where a refresh that has ended left it.
+            if claimed > now_ms() {
                 return Err(LoginError::Failed(
                     "it stays there for now, since a refresh has claimed it".into(),
                 ));

@@ -29,11 +29,12 @@
   const parse = (given) => {
     const text = String(given).trim().replace(/\s*\([^)]*\)$/, "");
     if (/^\d{4}(-\d\d(-\d\d)?)?$/.test(text)) return Host.parse(text);
-    const zone = /(Z|GMT|UTC|:\d\d(\.\d+)?\s*(GMT|UTC)?[+-]\d\d:?\d\d)$/i;
+    const zone = /(Z|GMT|UTC|:\d\d(\.\d+)?(\s+\d{4})?\s*(GMT|UTC)?[+-]\d\d:?\d\d)$/i;
     const words = text.replace(zone, "").match(/[a-z]+/gi) ?? [];
     const known = /^(T|[AP]M|(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)$/i;
-    if (!words.every((word) => known.test(word)) || /:\d\d(\.\d+)?\s*[+-]\d\d?$/.test(text)) return NaN;
+    if (!words.every((word) => known.test(word))) return NaN;
     if (zone.test(text)) return Host.parse(text);
+    if (/(\s|:\d\d(\.\d+)?)[+-]\d\d?(:?\d\d)?$/.test(text)) return NaN; // an offset the engine would drop
     return Host.parse(/^\d{4}-\d\d-\d\dT/.test(text) ? text + "Z" : text + " UTC");
   };
   function Clockless(...given) {

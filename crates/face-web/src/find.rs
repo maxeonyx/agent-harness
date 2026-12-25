@@ -14,7 +14,7 @@ use harness_core::message::MESSAGE;
 use harness_core::state::{State, Waiting};
 use harness_program::history::{Index, LIMIT, Log};
 use harness_program::letters::bare;
-use harness_program::meta;
+use harness_program::said::to_him;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -191,9 +191,10 @@ fn said(
             "tool_use" | "server_tool_use" => {
                 let (id, name, mut input) = (text("id"), text("name"), block["input"].clone());
                 // What it tells Max is drawn as its words (`log.js`, `toHim`).
-                if name == MESSAGE && input["to"] == meta::HIM {
-                    words.push_str("\n\n");
-                    words.push_str(input["words"].as_str().unwrap_or_default());
+                if name == MESSAGE
+                    && let Some(told) = to_him(&input)
+                {
+                    words.push_str(&format!("\n\n{told}\n\n"));
                     continue;
                 }
                 tools.insert(id.into(), name.into());

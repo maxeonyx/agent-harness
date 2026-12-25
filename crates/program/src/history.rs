@@ -25,6 +25,7 @@ use harness_core::context::{Entry, EntryId, Rendered, Role};
 use harness_core::delivery::Content;
 use harness_core::id::{CallId, Digest, LimbId, TaskId, Timestamp, ValueId, WORDS, canonical};
 use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
+use harness_core::message::MESSAGE;
 use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
@@ -37,7 +38,7 @@ use crate::letters::{bare, whence};
 use crate::meta;
 use crate::open::{self, opener};
 use crate::render::{blocks, label, text};
-use crate::said::said;
+use crate::said::{said, to_him};
 
 /// The tool set's name, as roles hold it.
 pub const SET: &str = "history";
@@ -853,6 +854,12 @@ fn told(state: &State, read: Read, id: EntryId, content: ValueId) -> String {
                 _ => None,
             },
             ("text", _) => Some(b["text"].as_str()?.to_owned()),
+            ("tool_use", _)
+                if b["name"] == MESSAGE
+                    && let Some(words) = to_him(&b["input"]) =>
+            {
+                Some(words)
+            }
             ("tool_use", _) => match made(&b["id"]) {
                 Some(call) => Some(format!("→ {}", called(state, read, call)?)),
                 None => Some(format!("→ {}", b["name"].as_str()?)),
