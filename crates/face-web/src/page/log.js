@@ -1025,6 +1025,9 @@ export function keep(change) {
   let y = at.getBoundingClientRect().top;
   if (kept.at === at && Math.abs(kept.y - y) < 1) y = kept.y;
   kept = { at, y };
+  // Where a scroll the browser has drawn but not yet told of left him: he may
+  // have just gone up from the end.
+  sighted(endSight.takeRecords());
   change();
   const s = logState;
   if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
@@ -1814,7 +1817,9 @@ function mandateCard(title) {
 let atEnd = true, tall = 0;
 // The same, asked of the layout: for a change the browser has yet to see.
 const endShown = () => scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop < 1;
-new IntersectionObserver(([e]) => { atEnd = e.isIntersecting; }, { root: scrollEl }).observe($(".anchor", panel));
+const sighted = (seen) => { if (seen.length) atEnd = seen.at(-1).isIntersecting; };
+const endSight = new IntersectionObserver(sighted, { root: scrollEl });
+endSight.observe($(".anchor", panel));
 new ResizeObserver(([e]) => {
   if (atEnd && e.contentRect.height < tall) scrollEl.scrollTop = scrollEl.scrollHeight;
   tall = e.contentRect.height;
