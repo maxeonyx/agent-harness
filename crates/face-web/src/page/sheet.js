@@ -20,7 +20,8 @@ import { closeup, reopen } from "./closeup.js";
 // finger, the keyboard and a script (card.css), and this file makes it for
 // a wheel, below.
 // The card opens at the page's top until this tab has landed on that
-// version, then at the live end, the page's end. Opened at its top, it draws
+// version, then at the live end, the page's end, as it does once its agent has
+// told him anything since. Opened at its top, it draws
 // what fills the view, then the rest a few blocks at a time. A change to the page
 // draws only the blocks it changed, so what Max reads stays under his eyes,
 // with his selection, the folds he opened and the picture he is pressing; and
@@ -29,6 +30,7 @@ const sheetEl = $(".sheet", panel);
 // What its agent has told Max since he was shown the page, below it: his
 // next page takes its place, and the history above has it where it was said.
 const toldEl = $(".told", panel);
+const told = (t) => detailOf(t.id).told ?? [];
 // A press on a picture fills the window with it; one that asks the browser for
 // a tab still gets one. The reply box keeps the focus, if it has it.
 const pictureAt = (e) => e.target.closest(".picture > a, .pictures > a");
@@ -44,13 +46,12 @@ sheetEl.addEventListener("click", (e) => {
 const landed = new Set();
 
 // Draws `t`'s page, and says whether the card should open at its top
-// (then `sheetSeen`): the first time this tab shows this version in full.
+// (`sheetUnseen`).
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
   if (!p) { clearSheet(); reopen(sheetEl, t.id); return false; }
   // A row is replaced only when its value is, so the same page is the same object.
-  reconcile(toldEl, (detailOf(t.id).told ?? []).map((m) => [m.call, () => passage(m.words)]));
   const { task, page } = sheetEl;
   if (task !== t.id || page !== p) {
     if (task !== t.id) clearSheet();
@@ -59,7 +60,7 @@ export function renderSheet(t) {
     // Still being drawn, it goes on from as far as it had come.
     if (growing) growing.all = keyed(list);
     try {
-      if (sheetEl.childElementCount > 0 || landed.has(shown(t)) || history.state?.look) change(list.slice(0, growing?.n));
+      if (sheetEl.childElementCount > 0 || landed.has(shown(t.id, p)) || history.state?.look) change(list.slice(0, growing?.n));
       else begin(list);
     }
     catch (e) {
@@ -68,8 +69,9 @@ export function renderSheet(t) {
       fail(`drawing ${t.name}'s page`, e);
     }
   }
+  reconcile(toldEl, told(t).map((m) => [m.call, () => passage(m.words)]));
   reopen(sheetEl, t.id);
-  return !landed.has(shown(t));
+  return sheetUnseen(t);
 }
 // The page shown no more, once its card has closed.
 export function clearSheet() {
@@ -122,10 +124,20 @@ function change(list) {
     c.addEventListener("animationend", () => c.classList.remove("flash"), { once: true });
   }
 }
-// Each present is landed on once: a new version, or one presented again.
-const shown = (t) => { const p = detailOf(t.id).page; return `${t.id} ${p.version} ${p.held}`; };
-export const sheetSeen = (t) => { landed.add(shown(t)); };
-export const sheetUnseen = (t) => !!t && detailOf(t.id).page !== null && !landed.has(shown(t));
+// Each present is landed on once: a new version, or one presented again. He
+// has landed on the one drawn once he can see the tab, and the view is at the
+// page's top or past it, as it is drawn or as a scroll ends: one that came
+// while he was in the history, or in another tab, is still to be shown him.
+const shown = (id, p) => `${id} ${p.version} ${p.held}`;
+export function sheetSeen() {
+  const { task, page } = sheetEl;
+  if (page && !document.hidden && !landed.has(shown(task, page)) && below() > -scrollEl.clientHeight) landed.add(shown(task, page));
+}
+scrollEl.addEventListener("scrollend", sheetSeen);
+export function sheetUnseen(t) {
+  const p = t && detailOf(t.id).page;
+  return !!p && !landed.has(shown(t.id, p)) && told(t).length === 0;
+}
 // Takes the chat to its page, at its top or its end; false when it has none.
 export function toSheet(end) {
   if (leafEl.hidden) return false;

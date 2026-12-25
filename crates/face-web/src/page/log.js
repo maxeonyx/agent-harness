@@ -506,13 +506,13 @@ export async function renderLog(t) {
   const end = atEnd, fresh = renderSheet(t), drawn = s.head || !t.head;
   if (s.at && s.head) {
     s.shown = true;
-    s.landing = land(s, t, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
+    s.landing = land(s, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
   } else if (drawn) {
     // Its page can come after its log, on a link still opening: it opens at
     // its top then too, if he is still at the chat's end. A version that comes
     // while the chat is open leaves him where he is.
     if (fresh && !s.shown && end) { toSheet(false); atEnd = endShown(); }
-    if (fresh) sheetSeen(t);
+    if (fresh) sheetSeen();
     s.shown ||= tab.answered && tab.asked === null;
   }
   if (!s.at) cover(s);
@@ -524,11 +524,10 @@ export async function renderLog(t) {
 // version Max moved away from lands where the two versions part. The face
 // says where it is drawn (`/place`).
 // Where he left it (`off`, `logPlace`), it comes back as it was, unsaid.
-async function land(s, t, at) {
+async function land(s, at) {
   const { off } = s, tell = off === undefined ? inform : () => {};
   s.at = null; s.off = undefined;
   s.follow = false;
-  if (detailOf(t.id).page !== null) sheetSeen(t);
   let found = chunkOf(at);
   if (!found) {
     const place = await getJson(`/place/${s.id}/${at}?head=${s.live?.head ?? ""}`, `finding ${at} in the chat`, null, { cache: "no-store", signal: s.abort.signal });
@@ -856,7 +855,7 @@ function entry(s, into, e, t, before, only) {
 
 // What an agent tells Max with `message` is its words, like any it writes
 // him; `find.rs` (`said`) searches it as that.
-const toHim = (b) => b.type === "tool_use" && b.name === "message" && b.input?.to === "max" ? { type: "text", text: `\n\n${b.input.words}` } : b;
+const toHim = (b) => b.type === "tool_use" && b.name === "message" && b.input?.to === "max" && typeof b.input.words === "string" ? { type: "text", text: `\n\n${b.input.words}\n\n` } : b;
 // An agent's words to Max.
 export function passage(text) {
   const p = cited(markdown(text));
@@ -1041,7 +1040,7 @@ export function keep(change) {
   const s = logState;
   if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
   else if (at.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
-  gliding?.();
+  glideOn();
 }
 // How much smaller than its size the log shows, as a card flies: a distance
 // on the screen over it is one in the log.
@@ -1800,13 +1799,18 @@ const docking = CSS.supports("animation-timeline: scroll()") && new Intersection
 if (docking) docking.observe($(".end", panel));
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
-const toBottom = () => glide(() => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" }));
-// A scroll to the log's end, which moves as the pages it passes are read and
-// drawn, and which any other write of the scroll stops (`keep`): `gliding`
-// sets it off again, until it is there or he scrolls himself.
+const toBottom = () => glide(() => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" }), endShown);
+// A scroll to an end, the scroll's or the log's, which moves as the pages it
+// passes are read and drawn, and which any other write of the scroll stops
+// (`keep`): `gliding` sets it off again, until it is `there` or he scrolls
+// himself.
 let gliding = null;
-function glide(scroll) { gliding = scroll; scroll(); }
-scrollEl.addEventListener("scrollend", () => { if (leafEl.hidden ? endShown() : logState?.seeing) gliding = null; else gliding?.(); });
+function glide(scroll, there) {
+  gliding = there() ? null : { scroll, there };
+  gliding?.scroll();
+}
+const glideOn = () => { if (gliding) glide(gliding.scroll, gliding.there); };
+scrollEl.addEventListener("scrollend", glideOn);
 for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) panel.addEventListener(type, () => { gliding = null; }, { capture: true, passive: true });
 function unread(t) {
   const c = mandateCard(`From ${byId[t.owner]?.name || "its owner"}`);
@@ -1960,7 +1964,7 @@ news.type = "button";
 news.hidden = true;
 news.onclick = () => {
   if (leafEl.hidden || !endShown() && $(".told", leafEl).childElementCount > 0) toBottom();
-  else glide(() => passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" })));
+  else glide(() => passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" })), () => !logState || logState.seeing);
 };
 function unseen(s, n) {
   s.unseen = n;
