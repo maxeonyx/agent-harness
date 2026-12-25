@@ -503,18 +503,18 @@ export async function renderLog(t) {
   if (logState !== s || s.seen !== seen) return;
   stick(() => drawTail(s, t));
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t)();
-  const end = atEnd, told = toldEl.childElementCount, { fresh, next } = renderSheet(t), drawn = s.head || !t.head;
+  const end = atEnd, told = toldEl.childElementCount, { fresh, first, next } = renderSheet(t), drawn = s.head || !t.head;
   if (end && toldEl.childElementCount > told) unseen(s, 0);
   if (s.at && s.head) {
     s.shown = true;
     s.landing = land(s, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
   } else if (drawn) {
-    // Its page can come after its log, on a link still opening: it opens at
-    // its top then too, if he is still at the chat's end. A version that comes
-    // while the chat is open leaves him where he is, and his next page is what
-    // its turns were for.
-    if (next || fresh && !s.shown && end) { toSheet(false); atEnd = endShown(); }
-    if (next) unseen(s, 0);
+    // Its page can come after its log, on a link still opening, or be the
+    // first the chat has: it opens at its top then too, if he is still at the
+    // chat's end. A version that comes while the chat is open leaves him where
+    // he is, and his next page is what its turns were for.
+    if (next || fresh && (first || !s.shown) && end) { toSheet(false); atEnd = endShown(); }
+    if (next || first && end) unseen(s, 0);
     if (fresh) sheetSeen();
     s.shown ||= tab.answered && tab.asked === null;
   }

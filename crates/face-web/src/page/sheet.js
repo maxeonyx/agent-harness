@@ -48,14 +48,15 @@ const landed = new Set();
 
 // Draws `t`'s page, and says whether the card should open at its top
 // (`sheetUnseen`): `fresh`, the first time this tab shows this version in
-// full; `next`, when it took the place of a page he was on (`change`).
+// full; `first`, when no page was shown before it; `next`, when it took the
+// place of a page he was on (`change`).
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
-  if (!p) { clearSheet(); reopen(sheetEl, t.id); return { fresh: false, next: false }; }
+  if (!p) { clearSheet(); reopen(sheetEl, t.id); return { fresh: false, first: false, next: false }; }
   // A row is replaced only when its value is, so the same page is the same object.
   const { task, page } = sheetEl;
-  let next = false;
+  let first = false, next = false;
   if (task !== t.id || page !== p) {
     if (task !== t.id) clearSheet();
     sheetEl.task = t.id; sheetEl.page = p;
@@ -64,7 +65,7 @@ export function renderSheet(t) {
     if (growing) growing.all = keyed(list);
     try {
       if (sheetEl.childElementCount > 0 || landed.has(shown(t.id, p)) || history.state?.look) next = change(list.slice(0, growing?.n));
-      else begin(list);
+      else { first = true; begin(list); }
     }
     catch (e) {
       growing = null;
@@ -74,7 +75,7 @@ export function renderSheet(t) {
   }
   reconcile(toldEl, told(t).map((m) => [m.call, () => passage(m.words)]));
   reopen(sheetEl, t.id);
-  return { fresh: sheetUnseen(t), next };
+  return { fresh: sheetUnseen(t), first, next };
 }
 // The page shown no more, once its card has closed.
 export function clearSheet() {
