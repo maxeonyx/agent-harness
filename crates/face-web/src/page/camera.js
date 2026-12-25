@@ -6,6 +6,7 @@ import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
 import { watch } from "./onscreen.js";
 import { logPlace } from "./log.js";
+import { sheetSeen } from "./sheet.js";
 
 // ─── The camera ────────────────────────────────────────────────────────────
 const map = $("#map"), world = $("#world"), under = $("#under"), grid = $("#grid");
@@ -145,11 +146,17 @@ function latest(big) {
 // move him. Of the map, unless it was framed, the node nearest the middle of
 // the screen and how far from the middle it was, so a map that grew
 // meanwhile still shows him what he was looking at; of the open card,
-// where its corner was; and of its log, the entry at the top (log.js). Of
-// what is on its way, where it is going.
+// where its corner was; of its log, the entry at the top (log.js); and of
+// each chat's page, where he left it (sheet.js). Of what is on its way, where
+// it is going.
 const came = performance.getEntriesByType("navigation")[0];
 export const left = came?.type === "navigate" && !document.wasDiscarded ? null : parse(sessionStorage.getItem("place"));
-const keepPlace = () => { if (positions.size) sessionStorage.setItem("place", JSON.stringify({ map: mapPlace(), card: cardPlace(), log: logPlace() })); };
+// The version of each chat's page this tab last landed on (sheet.js), how much
+// its agent had told him by then, and where he left it: the block at the view's
+// top and how far below that top it starts, or neither at its end.
+/** @type {Map<string, { page: string, told: number, block?: number, off?: number }>} */
+export const landed = new Map(left?.pages);
+const keepPlace = () => { sheetSeen(); if (positions.size) sessionStorage.setItem("place", JSON.stringify({ map: mapPlace(), card: cardPlace(), log: logPlace(), pages: [...landed] })); };
 addEventListener("pagehide", keepPlace);
 document.addEventListener("visibilitychange", () => { if (document.hidden) keepPlace(); });
 const fromMiddle = (c, p) => ({ k: c.k, x: c.x + p.x * c.k - windowSize.w / 2, y: c.y + p.y * c.k - windowSize.h / 2 });

@@ -10,7 +10,7 @@ import { layer, session } from "./blobs.js";
 import { hoverable } from "./hover.js";
 import { controlsOf, halt } from "./actions.js";
 import { aim } from "./hints.js";
-import { renderSheet, sheetSeen, sheetUnseen, toldEl, toSheet } from "./sheet.js";
+import { renderSheet, sheetSeen, sheetUnseen, toldEl, toSheet, toStart } from "./sheet.js";
 import { streamed } from "./streamed.js";
 import { staged } from "./health.js";
 import { ranList, running, tell } from "./ran.js";
@@ -513,7 +513,7 @@ export async function renderLog(t) {
     // first the chat has: it opens at its top then too, if he is still at the
     // chat's end. A version that comes while the chat is open leaves him where
     // he is, and his next page is what its turns were for.
-    if (next || fresh && (first || !s.shown) && end) { toSheet(false); atEnd = endShown(); }
+    if (next || fresh && (first || !s.shown) && end) { toSheet(); atEnd = endShown(); }
     if (next || first && end) unseen(s, 0);
     if (fresh) sheetSeen();
     s.shown ||= tab.answered && tab.asked === null;
@@ -1225,7 +1225,7 @@ export function toolRow(s, b, t) {
   // A present: the page it put in front of Max, as it stands now.
   if (b.name === "present" && detailOf(t.id).page !== null) {
     const open = icon("open", "open-file", "Go to the page");
-    open.onclick = (e) => { e.stopPropagation(); s.follow = false; toSheet(false); };
+    open.onclick = (e) => { e.stopPropagation(); s.follow = false; toSheet(); };
     line.insertBefore(open, line.lastChild);
   }
   // What a spawn, or a program, started, under its parameters.
@@ -1864,9 +1864,7 @@ function stick(change) {
     sticking = true;
     try { change(); } finally { sticking = false; }
     if (outgrows || logState?.follow) scrollEl.scrollTop = scrollEl.scrollHeight;
-    // Followed to where its reading starts: a page not yet landed on, at its
-    // top; otherwise the live end.
-    if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; atEnd = endShown(); }
+    if (logState?.follow) { toStart(byId[logState.id]); logState.follow = false; atEnd = endShown(); }
   });
 }
 

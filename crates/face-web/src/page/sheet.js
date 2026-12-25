@@ -1,9 +1,11 @@
-import { $, diagram, el, fail, leafEl, nextFrame, panel, scrollEl, SLICE, unlinked } from "./base.js";
-import { flight } from "./camera.js";
+import { $, diagram, el, fail, leafEl, nextFrame, panel, reduced, scrollEl, SLICE, unlinked } from "./base.js";
+import { flight, landed } from "./camera.js";
+import { openId } from "./card.js";
 import DOMPurify from "dompurify";
 import { passage, reconcile, shrunk } from "./log.js";
-import { detailOf } from "./map.js";
+import { byId, detailOf, shortName } from "./map.js";
 import { closeup, reopen } from "./closeup.js";
+import { hoverable } from "./hover.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
 // The brain parses every body (harness-body) and the row carries what it
@@ -20,9 +22,9 @@ import { closeup, reopen } from "./closeup.js";
 // finger, the keyboard and a script (card.css), and this file makes it for
 // a wheel, below.
 // The card opens at the page's top until this tab has landed on that
-// version, then at the live end, the page's end, as it does once its agent has
-// told him anything since. Opened at its top, it draws
-// what fills the view, then the rest a few blocks at a time. A change to the page
+// version, then where he left it, over a reload too, and at the live end, the
+// page's end, once its agent has told him anything since. Opened at its top, it
+// draws what fills the view, then the rest a few blocks at a time. A change to the page
 // draws only the blocks it changed, so what Max reads stays under his eyes,
 // with his selection, the folds he opened and the picture he is pressing; and
 // it tints for a moment what it drew. His next page, most of it new, is shown
@@ -43,8 +45,19 @@ sheetEl.addEventListener("click", (e) => {
   e.preventDefault();
   closeup(sheetEl, a);
 });
-// The versions this tab has landed on, one key each (`shown`).
-const landed = new Set();
+// A press on a link to a heading of the page (harness-body gives its words)
+// goes there, opening the fold it is in.
+sheetEl.addEventListener("click", (e) => {
+  const to = e.target.closest("a[href^='#']")?.getAttribute("href").slice(1);
+  if (!to) return;
+  rest();
+  const h = [...sheetEl.querySelectorAll("h2")].find((h) => h.textContent === to);
+  if (!h) return;
+  e.preventDefault();
+  for (let d = h.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+  h.scrollIntoView({ block: "start", behavior: reduced() ? "instant" : "smooth" });
+});
+const hasLanded = (id, p) => landed.get(id)?.page === shown(p);
 
 // Draws `t`'s page, and says whether the card should open at its top
 // (`sheetUnseen`): `fresh`, the first time this tab shows this version in
@@ -64,7 +77,7 @@ export function renderSheet(t) {
     // Still being drawn, it goes on from as far as it had come.
     if (growing) growing.all = keyed(list);
     try {
-      if (sheetEl.childElementCount > 0 || landed.has(shown(t.id, p)) || history.state?.look) next = change(list.slice(0, growing?.n));
+      if (sheetEl.childElementCount > 0 || hasLanded(t.id, p) || history.state?.look) next = change(list.slice(0, growing?.n));
       else { first = true; begin(list); }
     }
     catch (e) {
@@ -133,25 +146,41 @@ function change(list) {
   return false;
 }
 // Each present is landed on once: a new version, or one presented again. He
-// has landed on the one drawn once he can see the tab, and the view is at the
-// page's top or past it, as it is drawn or as a scroll ends: one that came
-// while he was in the history, or in another tab, is still to be shown him.
-const shown = (id, p) => `${id} ${p.version} ${p.held}`;
+// has landed on the one drawn once he can see the tab, its card is the open
+// one, and the view is at the page's top or past it, as it is drawn or as a
+// scroll ends: one that came while he was in the history, or in another tab,
+// is still to be shown him.
+const shown = (p) => `${p.version} ${p.held}`;
 export function sheetSeen() {
   const { task, page } = sheetEl;
-  if (page && !document.hidden && !landed.has(shown(task, page)) && below() > -scrollEl.clientHeight) landed.add(shown(task, page));
+  if (!page || task !== openId || document.hidden || below() <= -scrollEl.clientHeight) return;
+  const at = { page: shown(page), told: toldEl.childElementCount };
+  if (scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop >= 1) {
+    const { top } = scrollEl.getBoundingClientRect(), blocks = [...sheetEl.children];
+    const block = blocks.findIndex((b) => b.getBoundingClientRect().bottom > top);
+    if (block >= 0) Object.assign(at, { block, off: (blocks[block].getBoundingClientRect().top - top) / shrunk() });
+  }
+  landed.set(task, at);
 }
 scrollEl.addEventListener("scrollend", sheetSeen);
 export function sheetUnseen(t) {
   const p = t && detailOf(t.id).page;
-  return !!p && !landed.has(shown(t.id, p)) && told(t).length === 0;
+  return !!p && !hasLanded(t.id, p) && told(t).length === 0;
 }
-// Takes the chat to its page, at its top or its end; false when it has none.
-export function toSheet(end) {
-  if (leafEl.hidden) return false;
-  if (end) rest();
-  scrollEl.scrollTop = end ? scrollEl.scrollHeight : scrollEl.scrollTop - below();
-  return true;
+// Takes the chat to its page, if it has one: to its top.
+export function toSheet() {
+  if (!leafEl.hidden) scrollEl.scrollTop -= below();
+}
+// Takes a chat that opens to where its reading starts: the top of a page not
+// yet landed on; where he left one, if he has been told nothing since; or the
+// live end.
+export function toStart(t) {
+  if (leafEl.hidden) return;
+  if (sheetUnseen(t)) return toSheet();
+  rest();
+  const at = landed.get(t.id), p = detailOf(t.id).page;
+  const block = at?.page === shown(p) && at.told === told(t).length ? sheetEl.children[at.block] : undefined;
+  scrollEl.scrollTop = block ? scrollEl.scrollTop + (block.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) / shrunk() - at.off : scrollEl.scrollHeight;
 }
 // How far the view's top is below the page's: negative in the history.
 const below = () => (scrollEl.getBoundingClientRect().top - sheetEl.getBoundingClientRect().top) / shrunk();
@@ -312,6 +341,13 @@ function table(t) {
   tb.append(head, body);
   return tb;
 }
+// A link to a task's chat. The browser follows it, so Back comes back here.
+function chat(id, words) {
+  const a = el("a", null, words || (byId[id] ? shortName(byId[id]) : "Its chat"));
+  a.href = `#${id}`;
+  hoverable(a, id);
+  return a;
+}
 function inlines(list, tag, cls) {
   const e = el(tag, cls);
   for (const i of list) {
@@ -319,7 +355,12 @@ function inlines(list, tag, cls) {
     else if (i.Text != null) e.append(i.Text);
     else if (i.Code != null) e.append(el("code", null, i.Code));
     else if (i.Strong) e.append(inlines(i.Strong, "strong"));
-    else if (i.Link) { const a = el("a", null, i.Link.words); a.href = i.Link.url; a.target = "_blank"; a.rel = "noopener"; e.append(a); }
+    else if (i.Link) {
+      const a = el("a", null, i.Link.words); a.href = i.Link.url;
+      if (i.Link.url[0] !== "#") { a.target = "_blank"; a.rel = "noopener"; }
+      e.append(a);
+    }
+    else if (i.Live?.of.Task) e.append(chat(i.Live.of.Task, i.Live.words));
     else if (i.Live) e.append(el("span", "live", i.Live.words || JSON.stringify(i.Live.of)));
   }
   return e;

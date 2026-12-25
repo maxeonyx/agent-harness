@@ -13,7 +13,7 @@ use harness_core::body::{Block, Body, Cell, Figure, Fold, Image, Inline, Item, P
 use harness_core::id::{TaskId, ValueId};
 use harness_core::outside::Thing;
 use harness_core::page::Ref;
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use html::Tok;
 
@@ -149,13 +149,15 @@ struct Reader<'m, 'k> {
     /// The task box of the list item being read.
     marker: Option<bool>,
     kinds: &'k [&'k str],
+    /// The words of each heading, for the links to it.
+    headings: Vec<String>,
     found: Vec<Found>,
 }
 
 impl<'m, 'k> Reader<'m, 'k> {
     fn new(markdown: &'m str, kinds: &'k [&'k str]) -> Reader<'m, 'k> {
         let breaks: Vec<usize> = markdown.match_indices('\n').map(|(i, _)| i).collect();
-        let events = Parser::new_ext(markdown, options())
+        let events: Vec<_> = Parser::new_ext(markdown, options())
             .into_offset_iter()
             .map(|(event, range)| {
                 (
@@ -164,8 +166,10 @@ impl<'m, 'k> Reader<'m, 'k> {
                 )
             })
             .collect();
+        let headings = headings(events.iter().map(|(event, _)| event));
         Reader {
             events,
+            headings,
             at: 0,
             html: VecDeque::new(),
             folds: 0,
@@ -547,6 +551,18 @@ impl<'m, 'k> Reader<'m, 'k> {
             self.spot(line, Problem::Kind { kind, kinds });
             return Inline::Text(words);
         }
+        // A heading of this body, as `#` and its words, by which the page
+        // finds it; agents write the slug GitHub would make of them.
+        if let Some(slug) = dest.strip_prefix('#') {
+            let heading = self.headings.iter().find(|h| same(h, slug));
+            return match heading {
+                Some(h) => Inline::Link {
+                    url: format!("#{h}"),
+                    words,
+                },
+                None => Inline::Text(words),
+            };
+        }
         if ["http://", "https://", "mailto:"]
             .iter()
             .any(|s| dest.starts_with(s))
@@ -657,6 +673,36 @@ fn as_inline(piece: Piece) -> Inline {
         }
         Piece::Image { alt, .. } => Inline::Text(alt),
     }
+}
+
+fn headings<'e, 'm: 'e>(events: impl Iterator<Item = &'e Event<'m>>) -> Vec<String> {
+    let (mut out, mut inside) = (Vec::<String>::new(), false);
+    for event in events {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                out.push(String::new());
+                inside = true;
+            }
+            Event::End(TagEnd::Heading(_)) => inside = false,
+            Event::Text(t) | Event::Code(t) if inside => {
+                out.last_mut().expect("in a heading").push_str(t);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether a heading and a link's slug are the same words, whatever stands
+/// between them.
+fn same(heading: &str, slug: &str) -> bool {
+    let letters = |s: &str| -> String {
+        (s.chars().filter(|c| c.is_alphanumeric()))
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let slug = letters(slug);
+    !slug.is_empty() && letters(heading) == slug
 }
 
 /// A fold summary that names no content: "Details", "Show more:".
