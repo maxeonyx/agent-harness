@@ -10,7 +10,7 @@
 //! comes when the agent picks it, so no old word stands in the new context as
 //! if it were news. Whatever is said again is dated ([`crate::render::on`]).
 
-use harness_core::call::{Caller, Outcome};
+use harness_core::call::Outcome;
 use harness_core::context::{Entry, EntryId, Note, Rendered};
 use harness_core::delivery::Content;
 use harness_core::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId, WORDS};
@@ -522,10 +522,7 @@ fn from(state: &State, task: &Task) -> Note {
 pub(crate) fn running(state: &State, task: &Task) -> Option<String> {
     let running: Vec<String> = (task.background.iter())
         .filter_map(|c| Some((*c, state.call(*c)?)))
-        .map(|(id, c)| match &c.call.caller {
-            Caller::Background { name, .. } => format!("`{name}` (`{}`)", c.call.tool),
-            _ => format!("`{}` (`{}`)", id.label(), c.call.tool),
-        })
+        .map(|(id, c)| format!("`{}` (`{}`)", meta::called(state, id), c.call.tool))
         .collect();
     (!running.is_empty()).then(|| running.join(", "))
 }

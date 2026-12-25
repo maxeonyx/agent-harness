@@ -6,7 +6,6 @@
 //! writing a page, and `done` and `abandon`, with which the agent ends its
 //! work when he says so ([`TaskEvent::Close`], [`Drain::Abandon`]).
 
-use harness_core::call::Caller;
 use harness_core::id::{Digest, LimbId, ValueId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::resource::{Observation, ResourceKey, Version};
@@ -144,14 +143,7 @@ pub fn end(
         return Ok((TaskEvent::Drain(drain), says.into()));
     }
     let running: Vec<String> = (task.background.iter())
-        .filter_map(|c| {
-            let call = &state.call(*c)?.call;
-            let name = match &call.caller {
-                Caller::Background { name, .. } => name,
-                _ => &call.tool,
-            };
-            Some(format!("`{name}` (`{}`)", c.label()))
-        })
+        .map(|c| meta::background_name(state, *c))
         .chain(task.awaited().flat_map(|c| {
             (state.members(Scope::Spawn(c)))
                 .filter(|t| !t.is_done())

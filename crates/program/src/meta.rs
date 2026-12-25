@@ -917,22 +917,33 @@ fn not_running(state: &State, owner: &Task, name: &str) -> String {
 }
 
 /// Whether the background call `call` goes by `name`: its own, its label
-/// (`call:…`, as a call moved to the background is named), or the label of
-/// the call that started it.
-fn goes_by(call: CallId, caller: &Caller, name: &str) -> bool {
+/// (`call:…`), the label of the call that started it, or the name of the one
+/// agent it started, now or before.
+fn goes_by(state: &State, call: CallId, name: &str) -> Option<Called> {
     let label = canonical(name);
-    call.label() == label
-        || matches!(caller, Caller::Background { name: n, from, .. } if n == name || from.label() == label)
+    let caller = &state.call(call)?.call.caller;
+    let its = call.label() == label
+        || matches!(caller, Caller::Background { name: n, from, .. } if n == name || from.label() == label);
+    match its {
+        true => Some(Called::Now),
+        false => agent(state, call)?.called(name),
+    }
 }
 
-/// The newest of `owner`'s running background calls that goes by `name`.
+/// The agent the spawn `call` started, if it started just one. An aside Max
+/// opened in its scope is not its.
+pub(crate) fn agent(state: &State, call: CallId) -> Option<&Task> {
+    let mut started = (state.members(Scope::Spawn(call))).filter(|t| t.by == Some(call));
+    started.next().filter(|_| started.next().is_none())
+}
+
+/// Which of `owner`'s running background calls goes by `name`: one that does
+/// now before one that did, and then the newest.
 pub(crate) fn named(state: &State, owner: &Task, name: &str) -> Option<CallId> {
-    owner
-        .background
-        .iter()
-        .rev()
-        .copied()
-        .find(|c| (state.call(*c)).is_some_and(|r| goes_by(*c, &r.call.caller, name)))
+    (owner.background.iter())
+        .filter_map(|c| Some((goes_by(state, *c, name)?, *c)))
+        .max()
+        .map(|(_, c)| c)
 }
 
 /// What a `wait` by `owner` asks for.
@@ -1138,8 +1149,9 @@ pub fn now_called(task: &Task, name: &str) -> Option<String> {
 
 /// What a `message` by `from` asks for. Its `to` names one of `from`'s kin
 /// ([`Kin`]): `owner`, or a name or task id among them, a live one before
-/// one that has finished, then one called that now before one that was. A
-/// name that matches no kin fails saying who can be reached; one that
+/// one that has finished, then one called that now before one that was, or
+/// else the one agent of running background work that goes by it. A name
+/// that matches no kin fails saying who can be reached; one that
 /// matches several live ones lists their ids.
 pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
@@ -1165,7 +1177,7 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
     let kin: Vec<(&Task, Kin)> = (state.tasks())
         .filter_map(|t| Some((t, state.kin(from.id, t.id)?)))
         .collect();
-    let named: Vec<(bool, Called, &Task)> = (kin.iter())
+    let found: Vec<(bool, Called, &Task)> = (kin.iter())
         .filter_map(|(t, k)| {
             let called = match to {
                 "owner" => (*k == Kin::Owner).then_some(Called::Now),
@@ -1174,18 +1186,20 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
             Some((!t.is_done(), called?, *t))
         })
         .collect();
-    let best = named.iter().map(|(live, called, _)| (*live, *called)).max();
-    let named: Vec<&Task> = (named.iter())
+    let best = found.iter().map(|(live, called, _)| (*live, *called)).max();
+    let found: Vec<&Task> = (found.iter())
         .filter(|(live, called, _)| Some((*live, *called)) == best)
         .map(|(_, _, t)| *t)
         .collect();
     let first = |t: &Task| now_called(t, to).map_or(String::new(), |now| format!("{now} "));
-    let recipient = match (named.as_slice(), named.last()) {
+    let recipient = match (found.as_slice(), found.last()) {
         (_, Some(done)) if done.is_done() => {
             return Err(format!("{}{}", first(done), finished(state, from, done)));
         }
         ([one], _) => *one,
-        ([], _) => return Err(unreachable(state, from, to, &kin)),
+        ([], _) => (named(state, from, to))
+            .and_then(|call| agent(state, call))
+            .ok_or_else(|| unreachable(state, from, to, &kin))?,
         (many, _) => {
             let ids: Vec<String> = many.iter().map(|t| format!("`{}`", t.id)).collect();
             return Err(format!(
@@ -1325,21 +1339,21 @@ fn reachable(kin: &[(&Task, Kin)]) -> String {
     }
 }
 
-/// The newest of `owner`'s settled background calls that goes by `name`:
-/// one it started with `background`, one Max's words
-/// moved out of its round, or one passed to it.
+/// Which of `owner`'s settled background calls goes by `name`, as [`named`]
+/// chooses: one it started with `background`, one that moved out of its
+/// round, or one passed to it.
 fn settled(state: &State, owner: &Task, name: &str) -> Option<CallId> {
     (state.calls())
-        .filter(|(c, r)| {
+        .filter(|(_, r)| {
             r.settled.is_some()
                 && r.owner == Owner::Task(owner.id)
-                && goes_by(*c, &r.call.caller, name)
                 && (matches!(r.call.caller, Caller::Background { .. })
                     || r.backgrounded.is_some()
                     || !r.passed.is_empty())
         })
-        .map(|(c, _)| c)
+        .filter_map(|(c, _)| Some((goes_by(state, c, name)?, c)))
         .max()
+        .map(|(_, c)| c)
 }
 
 /// Calls named to their owner, joined.
@@ -1348,11 +1362,30 @@ fn landed_names(state: &State, calls: &[CallId]) -> String {
     names.join(", ")
 }
 
-/// How a background call is named to its owner: its name and its label.
-pub(crate) fn background_name(state: &State, call: CallId) -> String {
+/// What its owner calls a background call: its name, or else that of the one
+/// agent it started, or else its label.
+pub(crate) fn called(state: &State, call: CallId) -> String {
     match state.call(call).map(|r| &r.call.caller) {
-        Some(Caller::Background { name, .. }) => format!("`{name}` (`{}`)", call.label()),
-        _ => format!("`{}`", call.label()),
+        Some(Caller::Background { name, .. }) => name.clone(),
+        _ => agent(state, call).map_or_else(|| call.label(), |t| t.name.clone()),
+    }
+}
+
+/// How a background call is named to its owner: its name, that of the one
+/// agent it started where that is another, and its label.
+pub(crate) fn background_name(state: &State, call: CallId) -> String {
+    let given = match state.call(call).map(|r| &r.call.caller) {
+        Some(Caller::Background { name, .. }) => Some(name.as_str()),
+        _ => None,
+    };
+    let agent = agent(state, call).map(|t| t.name.as_str());
+    let label = call.label();
+    match (given, agent) {
+        (Some(name), Some(agent)) if name != agent => {
+            format!("`{name}` (agent `{agent}`, `{label}`)")
+        }
+        (Some(name), _) | (None, Some(name)) => format!("`{name}` (`{label}`)"),
+        (None, None) => format!("`{label}`"),
     }
 }
 

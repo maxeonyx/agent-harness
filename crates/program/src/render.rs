@@ -1282,13 +1282,13 @@ as `{}`: its result comes to you when it ends, or `stop` it.",
         }
     };
     let goes_on = match started {
-        true => "It keeps running",
-        false => "It has not started, and runs in its turn",
+        true => "This keeps running",
+        false => "This has not started, and runs in its turn",
     };
     format!(
-        "{why}. {goes_on} in the background as `{}`. \
+        "{why}. {goes_on} in the background as {}. \
 Its result comes to you as a message when it settles.",
-        call.label()
+        meta::background_name(state, call)
     )
 }
 
@@ -1381,7 +1381,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
         Caller::Agent { .. } if record.backgrounded.is_some() && record.late.is_none() => format!(
             "Your `{tool}` call (`{}`), which moved to the background{}, has settled",
             call.label(),
-            if state.held(call) {
+            if state.held(call) || record.call.tool == meta::SPAWN {
                 ""
             } else if limit::reached(state, call).is_some() {
                 " at its time limit"
@@ -1460,10 +1460,7 @@ fn passed(state: &State, task: &Task, call: CallId) -> String {
     let Some(record) = state.call(call) else {
         return text("[harness] Background work was passed to you.");
     };
-    let name = match &record.call.caller {
-        Caller::Background { name, .. } => name.clone(),
-        _ => call.label(),
-    };
+    let name = meta::called(state, call);
     let handed = record
         .passed
         .iter()
