@@ -9,7 +9,6 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 ## Substrate (S1)
 
 - **What the next substrate has to do.** Storage, folding, collection and replication are Dalkaline's, early in 2027 ([fast-page.md](fast-page.md#dalkaline)), so nothing is built on today's. What Max wants of them: "we should deliver snapshots, not just event streams [...] otherwise it gets really, like, really expensive"; and of retention, "what do we keep, for how long, and especially why. 'keep everything' is an option but not an answer." Today every record is kept, and values are never collected (4.7 GB on work).
-- **A hidden tab that links again may overwrite another device's newer draft.** By reading only, not yet made to happen: `stand` in `substrate/src/view.rs` tells it the newest state's number without its rows, so what he types there before they come counts as written having seen them.
 
 ## Tasks (S2)
 

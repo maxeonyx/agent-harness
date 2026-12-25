@@ -367,7 +367,12 @@ impl<S: Source> Face<S> {
                 link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             }
             let view = View {
-                as_of: shown.as_of,
+                // A hidden tab may hold older rows than these: they are not
+                // as of now to it until it is sent them all.
+                as_of: match hidden {
+                    true => shown.as_of.replica.origin(),
+                    false => shown.as_of,
+                },
                 standing: shown
                     .standing
                     .get(&link.replica)

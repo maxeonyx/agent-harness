@@ -420,8 +420,17 @@ impl Tab {
     /// Take in what the brain shipped, and collect what its standing now
     /// covers. Live progress is handed back for the page to show. A step
     /// that follows rows other than those held is not taken in: the tab
-    /// links again.
-    pub fn down(&mut self, down: Down) -> Result<Option<Progress>, Missed> {
+    /// links again. One as of the brain's origin brings a hidden tab a few
+    /// rows and leaves the others behind, so what he types is still said to
+    /// have seen the time of the rows held: said to have seen now, it would
+    /// replace words of another device's that he never saw.
+    pub fn down(&mut self, mut down: Down) -> Result<Option<Progress>, Missed> {
+        if let harness_substrate::Down::Step(step) = &mut down
+            && let Some(held) = self.mirror.view().map(|view| view.as_of)
+            && step.as_of == held.replica.origin()
+        {
+            step.as_of = held;
+        }
         if let harness_substrate::Down::Live(live) = down {
             return Ok(Some(live.live));
         }
