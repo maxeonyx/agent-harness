@@ -18,7 +18,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | starts (`node demos/starts/starts.mjs`) | an agent starts in a clone made in the same response, and on its directory's `AGENTS.md` as it is now | 30 s |
 | effort (`node demos/effort/effort.mjs`) | an agent reads its settings, changes its effort mid-turn, and leaves the one Max picked | 30 s |
 | messages | agents tell each other things with `message` | 1 min |
-| open-chat | an orchestrator opens a chat for Max, and hears when it is done or abandoned | 30 s |
+| open-chat | an agent opens a chat for Max, and hears when it is done or abandoned | 30 s |
 | evidence (`node demos/evidence/evidence.mjs`) | a report that names a call brings that call's real output | 1 min |
 | done-abandon | an agent marks its chat done, or abandons it, on Max's words only | 1 min |
 | compaction (`node demos/compaction/compaction.mjs`) | a chat compacts twice in a turn, and what its new context opens with | 30 s |
@@ -29,7 +29,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | Demo | What it shows | Time |
 |---|---|---|
 | open (`node demos/open/open.mjs`) | one `read` and one `write` for files, pages, chats, skills, calls and the web | 2 min |
-| shell (`node demos/shell/shell.mjs`) | an orchestrator works on files with no `bash`, and starts an engineer that has it | 2 min |
 | run (`demos/run/cut.sh`) | a `run` result too long for the context, and reading the rest of it | 10 s |
 | run (`node demos/run/keep.mjs`) | values that last from one `run` to the next: through a failure, brain crashes, a fork, a compaction and a move back, and what is refused | 1 min |
 | limbs-per-machine | three chats in three directories on one limb process, each agent in a systemd slice | 30 s |

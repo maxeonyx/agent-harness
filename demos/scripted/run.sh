@@ -26,7 +26,7 @@ else
   echo "$models"
 fi
 echo
-chat=$(node dev/drive.mjs chat --brain scripted orchestrator "$repo" "$(cat demos/scripted/mandate.md)")
+chat=$(node dev/drive.mjs chat --brain scripted chat "$repo" "$(cat demos/scripted/mandate.md)")
 echo "== its first chat, $chat: the link above, then #$chat"
 node dev/drive.mjs settle --brain scripted "$chat" >/dev/null
 node dev/drive.mjs log --brain scripted "$chat"

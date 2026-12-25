@@ -17,7 +17,7 @@ export const ICON = {
 // drawn as a role's icon is.
 export const BOTTOM = { fill: false, path: "M12 5v14M19 12l-7 7-7-7" };
 // The roles' icons, for the centre ball, in the same 24x24 frame and stroke:
-// Lucide 1.92's (ISC) message-circle, code-xml, drafting-compass, network,
+// Lucide 1.92's (ISC) message-circle, code-xml, drafting-compass,
 // globe and scale. Every browser role is the globe: which profile it is in
 // is in its name, and no mark that small could say it.
 const GLOBE = { fill: false, path: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" };
@@ -25,7 +25,6 @@ export const ROLE = {
   chat: { fill: false, path: "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" },
   engineer: { fill: false, path: "M18 16l4-4-4-4M6 8l-4 4 4 4M14.5 4l-5 16" },
   designer: { fill: false, path: "M12.99 6.74l1.93 3.44M19.136 12a10 10 0 0 1-14.271 0M21 21l-2.16-3.84M3 21l8.02-14.26M14 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0" },
-  orchestrator: { fill: false, path: "M17 16h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM3 16h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM10 2h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" },
   browser: GLOBE, "browser-max": GLOBE, "browser-kibra": GLOBE,
   "max-advocate": { fill: false, path: "M12 3v18M19 8l3 8a5 5 0 0 1-6 0zV7M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1M5 8l3 8a5 5 0 0 1-6 0zV7M7 21h10" },
 };

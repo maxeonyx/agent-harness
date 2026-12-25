@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# An orchestrator opens a chat for Max with `spawn`'s `chat`: a fresh engineer
-# that is his, in his queue and waiting on him, owned by the orchestrator
+# An agent opens a chat for Max with `spawn`'s `chat`: a fresh engineer
+# that is his, in his queue and waiting on him, owned by the agent
 # as background work. Max talks to it, marks it done, and its last
-# message reaches the orchestrator as a message. Scripted: no model call.
+# message reaches the agent as a message. Scripted: no model call.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain open-chat "${@:2}"; }
@@ -10,7 +10,7 @@ drive down --wipe
 drive up
 dir=$PWD/.drive.ignore/open-chat/dir
 mkdir -p "$dir"
-opener=$(drive chat orchestrator "$dir" "$(cat demos/open-chat/mandate.md)")
+opener=$(drive chat chat "$dir" "$(cat demos/open-chat/mandate.md)")
 drive settle "$opener" >/dev/null
 drive log "$opener"
 chat=$(drive task helper | jq -r .id)
@@ -29,10 +29,10 @@ drive settle "$chat" >/dev/null
 drive log "$chat"
 until drive log "$opener" | grep -q "I heard"; do sleep 0.2; done
 echo
-echo "== the orchestrator hears"
+echo "== the agent hears"
 drive log "$opener"
 echo
-echo "== the orchestrator opens another chat, then stops it"
+echo "== the agent opens another chat, then stops it"
 drive say "$opener" $'tool spawn {"chat":{"name":"spare","role":"designer","mandate":"say Hi."}}\ntool stop {"call":"spare"}\nsay Stopped spare.'
 drive settle "$opener" >/dev/null
 until drive log "$opener" | grep -q "spare.*was stopped"; do sleep 0.2; done

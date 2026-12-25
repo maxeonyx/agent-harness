@@ -88,4 +88,4 @@ The words the vision, the plan and Max use, and what the code calls each. A cell
 | Milestone, rung | A step in the plan, A to F, named by what Max can do when it lands. B to F are rungs: one structure each, built with full discipline. A is the feature track, built fast on what exists. |
 | Spike | A branch that tests one thesis against a few aspects and is never merged. |
 | Advocate | The `max-advocate` agent: answers as Max would when he is away, from its model of him. |
-| Orchestrator, designer, engineer | The agent that holds the direction, the one that decides a model, and the one that builds: roles, in `roles/`. |
+| Designer, engineer | The agent that decides a model, and the one that builds: roles, in `roles/`. |

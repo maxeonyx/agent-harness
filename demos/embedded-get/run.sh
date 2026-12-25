@@ -27,7 +27,7 @@ rm -f "$login"
 drive up --login "$login"
 begun() { sqlite3 -readonly "$login" "SELECT count(*) FROM login WHERE verifier IS NOT NULL" 2>/dev/null || echo 0; }
 
-chat=$(drive chat orchestrator "$dir/work" 'say An agent writes: <img src="/report?tab=agent&doing=agent-chosen&error=AGENT-CHOSE-THIS-TEXT"> <img src="/login">')
+chat=$(drive chat chat "$dir/work" 'say An agent writes: <img src="/report?tab=agent&doing=agent-chosen&error=AGENT-CHOSE-THIS-TEXT"> <img src="/login">')
 drive settle "$chat" >/dev/null
 echo "== $(at) Max opens chat $chat, whose reply embeds the two images"
 drive page open "$chat" text "An agent writes" sleep 3000 >/dev/null
