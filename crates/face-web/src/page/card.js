@@ -347,7 +347,7 @@ function drawPanel() {
 // What the record creates is named
 // by its time and the fact that creates it; `after` rides along.
 export async function start(h, text, files, after = []) {
-  const from = asked, mandate = digest(text), words = files.length ? JSON.stringify(files.map((a) => a.block)) : null;
+  const from = asked, whence = (h.origin.Fork ?? h.origin.Resume)?.from ?? NEW, mandate = digest(text), words = files.length ? JSON.stringify(files.map((a) => a.block)) : null;
   let id;
   // His words have left the box, and no chat shows them until the brain has
   // them: with no connection, say they are kept.
@@ -365,7 +365,7 @@ export async function start(h, text, files, after = []) {
   clearTimeout(late);
   if (!why) say("");
   // Shown where he sent it from, unless he has gone on from there meanwhile.
-  if (!why && asked === from && !backing) pendingOpen = { id, stays: true };
+  if (!why && openId === whence && asked === from && !backing) pendingOpen = { id, stays: true };
   return why;
 }
 export const resume = (t, text, files, after) => start({ name: t.name, scope: "Max", origin: { Resume: { from: t.id } } }, text, files, after);

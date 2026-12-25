@@ -412,11 +412,16 @@ async function blockOf(f) {
 // The most of a draft its attachments may take: it is one value, of which the
 // brain holds none over 32 MiB, and his words need room beside them.
 const DRAFT_BYTES = 30 << 20;
+// How many of its attachments are still being read, by draft: a large photo
+// takes a while to be made small, and a Send meanwhile would go without it.
+const attaching = new Map();
 async function attach(key, files) {
-  const blocks = [], wrong = [];
+  const blocks = [], wrong = [], more = (n) => { attaching.set(key, (attaching.get(key) ?? 0) + n); renderSaved(key); };
+  more(files.length);
   for (const f of files) {
     try { blocks.push(await blockOf(f)); } catch (e) { wrong.push(e.message); }
   }
+  more(-files.length);
   const staged = [...draftContent(key).staged, ...blocks];
   const over = new Blob([JSON.stringify(staged)]).size > DRAFT_BYTES;
   const failed = blocks.length && !over ? change(key, { staged }) : null;
@@ -425,11 +430,10 @@ async function attach(key, files) {
   if (words && !failed) inform(words); else say(words, !!failed);
   if (box?.dataset.key === key) { renderParts(); renderComposeState(byId[key]); }
 }
-// What is in the box, staged: a part of its own, and the box empties.
-function stage() {
-  const key = box.dataset.key, text = box.value;
+// What is in `key`'s box, staged: a part of its own, and the box empties.
+function stage(key) {
+  const { staged, text, on } = draftContent(key);
   if (!text.trim()) return;
-  const { staged, on } = draftContent(key);
   const why = change(key, { staged: [...staged, saidOn(text, on)], text: "", on: undefined });
   if (why) return say(`Not staged: ${why}`, true);
   redraw(key, "");
@@ -541,7 +545,7 @@ export function buildCompose(id) {
   if (t?.mode === "user-facing") {
     const fork = el("button", "pick fork", "Fork"); fork.type = "button"; fork.hidden = true;
     fork.onpointerdown = (e) => e.preventDefault();
-    fork.onclick = pressFork;
+    fork.onclick = () => pressFork(id);
     $(".picks", compose).append(fork);
   }
   redraw(id);
@@ -662,7 +666,8 @@ export function toBox(e) {
 }
 // The one button: with words in the box it stages them; with the box
 // empty it sends what is staged, and says so. While the brain does not yet
-// have every word, it spins until there is something to send.
+// have every word, or an attachment is still being read, it spins until there
+// is something to send.
 export function renderComposeState(t) {
   // One of its agents that finishes while open loses its box.
   if (t && compose.dataset.key === t.id && !box !== readOnly(t)) {
@@ -675,17 +680,17 @@ export function renderComposeState(t) {
   const mine = t && key === t.id;
   if (key === NEW) box.placeholder = "New chat";
   else if (mine) box.placeholder = isDone(t) ? "Continue this chat" : "Reply";
-  const saving = unsaved(key), locked = lockedUntil > now();
-  const sends = !typed && staged;
-  send.disabled = !typed && (!staged || locked);
+  const reading = attaching.get(key) > 0, saving = reading || unsaved(key), locked = lockedUntil > now();
+  const sends = !typed && staged && !reading;
+  send.disabled = !typed && (!sends || locked);
   $(".mic", compose).hidden = !can.dictation;
   send.classList.toggle("armed", sends);
   send.classList.toggle("saving", saving && !sends);
   send.classList.toggle("locked", locked);
   $(".word", send).textContent = sends ? "Send" : "";
-  const tip = locked ? "Changed on another device a moment ago" : sends ? "Send what is staged (Enter)" : saving ? "Saving the draft" : "Stage (Enter)";
+  const tip = locked ? "Changed on another device a moment ago" : sends ? "Send what is staged (Enter)" : reading ? "Reading what you attached" : saving ? "Saving the draft" : "Stage (Enter)";
   send.title = tip; send.setAttribute("aria-label", tip);
-  renderFork(t, (typed || staged || dictation?.key === key) && !locked);
+  renderFork(t, (typed || staged || dictation?.key === key) && !locked && !reading);
   renderTune(t);
 }
 // Fork, at the far end from Send: what is in the box, sent to a copy of the
@@ -714,21 +719,22 @@ function press() {
     dictation.then = stage;
     return stopDictation();
   }
-  if (box.value.trim()) return stage();
-  if (lockedUntil <= now()) submit();
+  if (box.value.trim()) return stage(box.dataset.key);
+  if (lockedUntil <= now() && !attaching.get(box.dataset.key)) submit();
 }
 // Fork is one press: what is typed goes with what is staged. While dictating
-// it ends the dictation, and goes once its last words are in.
-function pressFork() {
-  const key = box?.dataset.key, t = byId[key];
-  if (!t || isDone(t) || lockedUntil > now()) return;
+// it ends the dictation, and goes once its last words are in, wherever he has
+// gone meanwhile.
+function pressFork(key) {
+  const t = byId[key];
+  if (!t || isDone(t) || lockedUntil > now() || attaching.get(key)) return;
   if (dictation?.key === key) {
     dictation.then = pressFork;
     return stopDictation();
   }
-  stage();
-  const blocks = draftContent(key).staged;
-  if (!box.value.trim() && blocks.length) begin(t, blocks, startFork);
+  stage(key);
+  const { text, staged: blocks } = draftContent(key);
+  if (!text.trim() && blocks.length) begin(t, blocks, startFork);
 }
 // Only what went wrong is said; what went right shows as itself. What went
 // wrong clears itself on his next edit, or after a while, and reaches the
@@ -1152,7 +1158,7 @@ function finishDictation(l) {
   l.ws?.close();
   micShows(false);
   if (!$(".status", compose)?.classList.contains("bad")) say("");
-  if (l.then && box?.dataset.key === l.key) l.then();
+  l.then?.(l.key);
   if (l.again) dictate();
 }
 
