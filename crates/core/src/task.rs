@@ -488,12 +488,13 @@ struct Learned {
 /// Who owns a task: the nursery it lives in.
 ///
 /// A scope is not stored as an identity of its own. A spawn call opens one
-/// and owns it, and its members are the tasks whose scope it is. The call
-/// settles, with every member's outcome, when the last member is done, and
-/// that settlement is the scope's close. The call creates its members in the
-/// batch that dispatches it, and only an aside joins later, while one of
-/// them still runs, so completion and growth cannot race. No task outlives
-/// its scope and no scope outlives its call.
+/// for the agent it starts, and owns it; its members are the tasks whose
+/// scope it is. A call that lists its agents, as `spawn` once had them all
+/// do, starts several in one. The call settles, with every member's outcome,
+/// when the last member is done, and that settlement is the scope's close.
+/// The call creates its agents in the batch that dispatches it, and only an
+/// aside joins later, while one of them still runs, so completion and growth
+/// cannot race. No task outlives its scope and no scope outlives its call.
 ///
 /// A member's failure is one of the outcomes its parent reads, not an
 /// exception that cancels its siblings: an agent's failure is information
@@ -597,9 +598,9 @@ impl Start {
     }
 }
 
-/// The tool that starts agents. By its `chat` one facing Max
-/// ([`crate::state::State::faces_max`]) opens a user-facing chat for him: a
-/// fresh agent in a role its own role starts, the one member of a
+/// The tool that starts an agent. One facing Max
+/// ([`crate::state::State::faces_max`]) can open a user-facing chat for him
+/// with it: a fresh agent in a role its own role starts, the one member of a
 /// background call's scope, so its opener owns it as background work and
 /// hears its result when he marks it done.
 pub const SPAWN: &str = "spawn";
@@ -639,7 +640,7 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// the same however many came before, and its context never fills. A
 /// user-facing task faces Max, and each of its roots holds the `max`
 /// set on top of its role's sets: the tools that reach him (its page
-/// tools, and `spawn`'s `chat` with them) and the instructions for talking with him (say what
+/// tools, and `spawn`'s way to open a chat with them) and the instructions for talking with him (say what
 /// you take him to want, talk as you go, end your turn when you have
 /// answered him or need him). An autonomous task holds none of it, so it
 /// reaches Max only through whoever started it, and no call of its is
@@ -649,8 +650,8 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// A task that comes to face Max, such as a finished subagent he resumes,
 /// holds the set from its next root.
 ///
-/// Only Max and a `chat` he is in make a task face him: his chats, and the chats
-/// opened by a task he is already talking to. What else `spawn` starts is
+/// Only Max and a task he is already talking to make a task face him: his
+/// chats, and the chats that task opens for him. What else `spawn` starts is
 /// autonomous. So no role is facing in itself, and no role names the `max`
 /// set: the same designer is Max's chat when he starts it and an
 /// orchestrator's subagent when it starts one.
@@ -666,8 +667,8 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// of plugins, but could have additional ones. And the presence or absence
 /// of the user plugin decides a bunch of other things as well." A role's
 /// sets are the minimum, and facing Max adds `max`. "Only his own action
-/// makes a session user-facing" (28 Oct): `chat` is there only for a
-/// task he is talking to.
+/// makes a session user-facing" (28 Oct): only a task he is talking to can
+/// open him a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     /// The end of a turn completes the task, once nothing it started is
@@ -693,24 +694,18 @@ pub enum Mode {
 /// it on ([`State::heard`]). Who gave any other mandate is the caller of the
 /// meta call that created the task ([`Task::by`]).
 ///
-/// A fresh task's mandate also carries what every fresh member of its
-/// spawn shares, rendered before its own text and identical for each of
-/// them, so N siblings are one cache prefix: the parent's brief, and Max's
-/// words the parent quotes. A quote is the value of his words itself, so a
-/// brief carries them verbatim by construction, the same words have the
-/// same label wherever they are quoted, and the child can tell them from
-/// its parent's paraphrase. A resume takes quotes of its own, since its
+/// It also carries Max's words the parent quotes, rendered before its own
+/// text. A quote is the value of his words itself, so they come verbatim by
+/// construction, the same words have the same label wherever they are quoted,
+/// and the child can tell them from its parent's paraphrase. A resume's
 /// context has not heard what its parent has since: a resumed designer is
-/// given Max's reaction to its page by its label, not retold. A fork takes
-/// neither: its context holds every word of Max's its parent's does. So `spawn` keys its members by kind, and
-/// each kind's items take exactly these: a `fork` a name and a mandate, a
-/// `resume` its quotes, and a fresh member, under its role in `start`,
-/// the brief and quotes its `start` shares (and, for a role that works in
-/// a directory, a `dir`).
+/// given Max's reaction to its page by its label, not retold. A fork's holds
+/// what its parent's does, which a compaction may have left some of his words
+/// out of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mandate {
     pub text: ValueId,
-    /// What every member of the spawn is told first.
+    /// What every fresh agent of a spawn that starts several is told first.
     pub brief: Option<ValueId>,
     /// Max's words, whoever he said them to ([`State::heard`]).
     pub quotes: Vec<ValueId>,

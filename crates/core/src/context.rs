@@ -279,10 +279,9 @@ pub enum Rendered {
 /// variant when the brain first renders one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Note {
-    /// What every member of a fresh task's spawn shares, verbatim: its
-    /// mandate's brief, then Max's quoted words, each marked as his
-    /// ([`crate::task::Mandate::quotes`]). After the attachments and before
-    /// the task's own mandate, so siblings share one prefix.
+    /// What comes with a task's mandate, verbatim: its brief, then Max's
+    /// quoted words, each marked as his ([`crate::task::Mandate::quotes`]).
+    /// Before the mandate itself, so siblings given the same share one prefix.
     Brief,
     /// The task's mandate: at a fork, as user text after the answers to the
     /// forked response's tool uses; at a fresh start, after the shared brief;
