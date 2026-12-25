@@ -193,6 +193,8 @@ Description=Probe whether the harness is up, into $log
 
 [Service]
 Type=oneshot
+# One that hangs would keep every later one from running.
+TimeoutStartSec=5min
 ExecStart=$probe
 Environment=UPTIME_BRAIN=$1
 EOF

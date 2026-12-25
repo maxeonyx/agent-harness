@@ -84,7 +84,11 @@ audit() {
     local said
     said=$(timeout 3600 "$data/build/bin/harness-brain" --audit "$data/brain.sqlite" 2>&1) || true
     echo "$said"
-    [[ $said != *"not equal: "* ]] || tell "drift $day" "the state of $name has drifted from its records. To throw it away, move its seeds aside and restart it (harness-brain --help, --audit). $said"
+    case $said in
+        *"not equal: "*) tell "drift $day" "the state of $name has drifted from its records. To throw it away, move its seeds aside and restart it (harness-brain --help, --audit). $said" ;;
+        *"equal: "*) ;;
+        *) tell "no audit $day" "whether the state of $name has drifted from its records could not be looked at, and is not again today: ${said:-it said nothing}" ;;
+    esac
 }
 
 tick() {
@@ -104,12 +108,14 @@ tick() {
     commit=$(grep -Fxf <(echo "$built") <<<"$lacks" | head -n 1) ||
         { echo "$name runs $running; none of the $(wc -l <<<"$lacks") commits after it is built yet"; return 0; }
 
-    if jq -se --arg c "$commit" 'map(select(.commit == $c)) | length >= 2 or
-        any(.outcome != "refused at rehearsal" or (.words | contains("would be one-way")))' "$log" >/dev/null; then
+    local deploys
+    deploys=$(jq -nRc '[inputs | fromjson?]' "$log")
+    if jq -e --arg c "$commit" 'map(select(.commit == $c)) | length >= 2 or
+        any(.outcome != "refused at rehearsal" or (.words | contains("would be one-way")))' <<<"$deploys" >/dev/null; then
         echo "$name stays on $running: $commit was tried (see $log)"
         return 0
     fi
-    local since=$(($(date +%s) - $(jq -s 'map(.epoch // 0) | max // 0' "$log")))
+    local since=$(($(date +%s) - $(jq 'map(.epoch // 0) | max // 0' <<<"$deploys")))
     ((since >= SPACING)) || { echo "$name moves to $commit in $((SPACING - since)) s"; return 0; }
     relaunch "$running" "$commit"
 }
@@ -133,6 +139,8 @@ relaunch() {
               + (if $at == null then {outcome: "ended without a stage", words: (last.line // "")}
                  else (.[$at].line | capture($stage)) | .words = ([.words] + $lines[$at + 1:] | join("\n")) end)
               + {said: .}')
+    # A line cut by a power loss ends here, not joined to this one.
+    [[ -z $(tail -c 1 "$log") ]] || echo >>"$log"
     echo "$entry" >>"$log"
     local outcome words
     outcome=$(jq -r .outcome <<<"$entry") words=$(jq -r .words <<<"$entry")
@@ -143,13 +151,14 @@ relaunch() {
 # One tick at a time: the timer's, or one run by hand.
 exec 9>"$state/tick.lock"
 flock -n 9 || { echo "another tick is running"; exit 0; }
-[[ -e $state/ticked ]] || touch "$state/ticked"
 # In a subshell of its own, where errexit stays on.
 set +e
 (set -e; tick)
 failed=$?
 set -e
-((failed)) || { touch "$state/ticked"; exit 0; }
-[[ -n $(find "$state/ticked" -mmin +60) ]] &&
-    tell "ticks failing since $(stat -c %y "$state/ticked")" "dev/follow has failed for over an hour, so $name follows nothing: journalctl --user -u harness-$name-follow"
+((failed)) || { rm -f "$state/failing"; exit 0; }
+# Made by the first to fail, so that hours asleep or off are not counted.
+[[ -e $state/failing ]] || touch "$state/failing"
+[[ -n $(find "$state/failing" -mmin +60) ]] &&
+    tell "ticks failing since $(stat -c %y "$state/failing")" "dev/follow has failed for over an hour, so $name follows nothing: journalctl --user -u harness-$name-follow"
 exit 1
