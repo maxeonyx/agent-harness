@@ -11,6 +11,9 @@ class Shown {
   // and the instant it lifts, so an unchanged hold is an unchanged value.
   holdKind = $state.raw(null);
   holdUntil = $state.raw(null);
+  // Whether the provider refuses the login, by the last answer an agent had
+  // (a 401), which signing in again may mend.
+  refused = $state.raw(false);
   // The build the brain runs, the limbs still on the build before, what a
   // limb cannot do on its machine, often for want of Max (the harness row's
   // `source`, `superseded`, `faults`), and

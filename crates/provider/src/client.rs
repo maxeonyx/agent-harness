@@ -13,7 +13,7 @@ use harness_runtime::{Cancel, Cancelled};
 
 use crate::content::refused;
 use crate::contract::overflows;
-use crate::login::{Login, Token};
+use crate::login::{Login, LoginError, Token};
 use crate::request::For;
 use crate::response::{Assembly, usage};
 use crate::scripted::{self, SCRIPTED, scripted};
@@ -153,18 +153,18 @@ impl Client {
         if response.status != 401 {
             return Ok(response);
         }
-        // A token refused before its time: refreshed once, and sent again.
-        let fresh = self.login.refused(&token)?;
-        let mut response = send(&fresh)?;
+        // A token refused before its time: refreshed, and sent again.
+        let mut response = match self.login.refused(&token)? {
+            None => response,
+            Some(fresh) => send(&fresh)?,
+        };
         if response.status != 401 {
             return Ok(response);
         }
         let mut text = String::new();
         response.body.read_to_string(&mut text).map_err(Error::Io)?;
-        Err(self
-            .login
-            .revoked(&fresh, &format!("401: {}", message(&text)))
-            .into())
+        // The provider's trouble, not the login's: asked again it may pass.
+        Err(LoginError::Failed(format!("401: {}", message(&text))).into())
     }
 
     /// A GET of `path`, its body as JSON. `Err` says why there is none; it

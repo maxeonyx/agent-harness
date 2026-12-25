@@ -418,7 +418,7 @@ pub enum Launch {
 /// request refused so has its chat wait for Max, or fails its agent, in
 /// the provider's words (unless they are that its context no longer fits, on which that starts
 /// afresh), and the gate fails the build. A 401 never arrives: the client refreshes the
-/// token and resends once, and signs out if even the fresh token is refused.
+/// token and resends once, and gives a 401 even then as an exchange that failed.
 pub fn blames_build(status: u16) -> bool {
     (400..500).contains(&status) && !matches!(status, 408 | 429)
 }

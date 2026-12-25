@@ -35,10 +35,12 @@
 //! valid, else waits for the claimant's; a claim left by a crash lapses
 //! after a minute, and a claimant whose claim lapsed during a slow request
 //! neither clears another's claim nor signs out a login another has since
-//! refreshed. A refresh token the endpoint says is no good, or a fresh access token
-//! the API still refuses with 401, while the row still holds it, signs the
+//! refreshed. After a refresh the claim stays, at the moment it ended, so a token
+//! refused within [`FRESH`] of that is not refreshed again. A refresh token
+//! the endpoint says is no good, while the row still holds it, signs the
 //! harness out: the tokens are deleted and [`LoginError::SignedOut`] says
-//! so.
+//! so. An access token refused with 401 never does: it fails that request,
+//! in the provider's words, and the brain sends it again.
 //!
 //! **Signing in once.** [`Login::begin`] gives the URL Max opens; claude.ai
 //! then shows him a code (`CODE#STATE`; the code alone will do), which
@@ -79,6 +81,10 @@ const JITTER: Duration = Duration::from_secs(3600);
 /// How long a claim to refresh lasts: far longer than the token endpoint
 /// takes to answer.
 const CLAIM: Duration = Duration::from_secs(60);
+/// How long after a refresh a token refused with 401 is not refreshed again:
+/// each refresh spends the refresh token, and loses the login if its answer
+/// is lost.
+const FRESH: Duration = Duration::from_secs(600);
 
 const TABLE: &str = "
 CREATE TABLE IF NOT EXISTS login (
@@ -259,10 +265,13 @@ impl Login {
         }
     }
 
-    /// A fresh token after `stale` was refused with 401: the row's, if
-    /// another request has refreshed it since, else a new one.
-    pub fn refused(&self, stale: &Token) -> Result<Token, LoginError> {
-        self.following(|| self.refresh(Some(stale)))
+    /// A fresher token after `stale` was refused with 401: the row's, if
+    /// another request has refreshed it since, else a new one. `None` if
+    /// `stale` is itself within [`FRESH`] of a refresh, which a refresh would
+    /// not mend.
+    pub fn refused(&self, stale: &Token) -> Result<Option<Token>, LoginError> {
+        let fresh = self.following(|| self.refresh(Some(stale)))?;
+        Ok((fresh.0 != stale.0).then_some(fresh))
     }
 
     /// What `ask` gives, asked again if it found no tokens because
@@ -272,29 +281,6 @@ impl Login {
         match ask() {
             Err(LoginError::SignedOut) if self.file()? != file => ask(),
             result => result,
-        }
-    }
-
-    /// Sign out after even the token [`Login::refused`] gave was refused,
-    /// `why`: no refresh will make this login usable, so only Max signing in
-    /// again does. Signed out only if the row still holds `token`: a
-    /// sign-in may have replaced it since.
-    pub fn revoked(&self, token: &Token, why: &str) -> LoginError {
-        let cleared = self.open().and_then(|db| {
-            db.execute(
-                "UPDATE login SET access = NULL, refresh = NULL, expires_at = NULL, \
-                 refresh_at = NULL WHERE access = ?",
-                [&token.0],
-            )
-            .map_err(failed)
-        });
-        match cleared {
-            Ok(0) => LoginError::Failed(format!("a token was refused, {why}")),
-            Ok(_) => {
-                errln!("harness: login: a fresh token was refused, {why}: signed out");
-                LoginError::SignedOut
-            }
-            Err(e) => e,
         }
     }
 
@@ -410,6 +396,9 @@ impl Login {
                 .query_row("SELECT claimed_until FROM login", [], |row| row.get(0))
                 .map_err(failed)?;
             let mine = now_ms() + CLAIM.as_millis() as i64;
+            if stale.is_some() && (0..FRESH.as_millis() as i64).contains(&(now_ms() - claimed)) {
+                return Ok(Token(tokens.access));
+            }
             // One past a whole claim from now is by a clock since put back.
             if claimed <= now_ms() || claimed > mine {
                 tx.execute("UPDATE login SET claimed_until = ?", [mine])
@@ -432,10 +421,10 @@ impl Login {
         }));
         // Only while the claim is still this one's: one that lapsed during a
         // slow request may be another's now.
-        let unclaim = |db: &Connection| {
+        let unclaim = |db: &Connection, until: i64| {
             db.execute(
-                "UPDATE login SET claimed_until = 0 WHERE claimed_until = ?",
-                [mine],
+                "UPDATE login SET claimed_until = ? WHERE claimed_until = ?",
+                [until, mine],
             )
             .map_err(failed)
         };
@@ -443,11 +432,11 @@ impl Login {
             Ok(response) => {
                 let fresh = tokens_from(&response, Some(&tokens.refresh))?;
                 write(&db, &fresh)?;
-                unclaim(&db)?;
+                unclaim(&db, now_ms())?;
                 Ok(Token(fresh.access))
             }
             Err(e) if e.rejected => {
-                unclaim(&db)?;
+                unclaim(&db, 0)?;
                 // Signed out only if the row still holds the rejected token:
                 // a sign-in or another refresh may have replaced it since.
                 let cleared = db
@@ -464,7 +453,7 @@ impl Login {
                 Err(LoginError::SignedOut)
             }
             Err(e) => {
-                unclaim(&db)?;
+                unclaim(&db, 0)?;
                 Err(LoginError::Failed(e.why))
             }
         }

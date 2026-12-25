@@ -4,7 +4,7 @@
   other, settled in band. Hovering or focusing them shows each window and how
   fresh the numbers are, and which chats used what this harness did of each.
   While the account is limited they read only when it
-  lifts; while the harness is signed out, a button to sign in stands in their
+  lifts; while the harness is signed out or its login refused, a button to sign in stands in their
   place.
 -->
 <script>
@@ -53,6 +53,7 @@
   // sign-in and goes on to claude.ai, and at the same time opens a box here
   // for the code claude.ai shows; pasting it finishes the sign-in. A post, as
   // beginning one forgets any sign-in already begun.
+  const signIn = $derived(shown.holdKind === "signedOut" ? "Signed out" : shown.refused ? "Login refused" : null);
   let codeBox, code = $state(""), said = $state("");
   async function finishSignIn() {
     if (!code.trim()) return;
@@ -65,7 +66,7 @@
   const toBody = (node) => { document.body.append(node); return () => node.remove(); };
 </script>
 
-<span id="usage" role="group" class:busy class:signed-out={shown.holdKind === "signedOut"} onpointerenter={look} onfocusin={look}>
+<span id="usage" role="group" class:busy class:signed-out={signIn} onpointerenter={look} onfocusin={look}>
   <button class="gauges" aria-label="Plan usage" aria-describedby="usage-card" onclick={() => refresh().catch((e) => fail("asking for a usage reading", e))}>
     {#if shown.holdKind === "limited"}
       <span class="limited">100% until {when(shown.holdUntil)}</span>
@@ -99,9 +100,9 @@
     <div class="foot"><span class={busy || failed ? "stale" : ""}>{usage?.at ? `As of ${clock(usage.at)}` : "No reading yet"}</span>{busy ? "Refreshing…" : "Click to refresh"}</div>
     {#if failed && !busy}<div class="failed">{failed}</div>{/if}
   </div>
-  <form class="sign-in" method="post" action="/login" target="_blank" rel="noopener" title="Not signed in to claude.ai, so work waits"
+  <form class="sign-in" method="post" action="/login" target="_blank" rel="noopener" title={shown.refused ? "Anthropic refuses the login (401). It is asked again each minute; signing in again may mend it" : "Not signed in to claude.ai, so work waits"}
     onsubmit={() => { code = ""; said = ""; codeBox.showModal(); }}>
-    <button>Signed out · Sign in</button>
+    <button>{signIn} · Sign in</button>
   </form>
 </span>
 

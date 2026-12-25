@@ -52,6 +52,7 @@ export function renderCorner() {
   shown.brain = view.brain;
   shown.holdKind = hold?.kind ?? null;
   shown.holdUntil = hold?.until ?? null;
+  shown.refused = view.tasks.some((t) => t.failures && t.trouble?.text?.startsWith("login: 401:"));
   shown.source = view.source ?? null;
   shown.superseded = view.superseded ?? null;
   shown.faults = view.faults ?? null;
