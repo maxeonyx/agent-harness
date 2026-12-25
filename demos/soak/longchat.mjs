@@ -133,9 +133,13 @@ export async function openCard(S, id) {
 export async function screenful(S, net, id, budget) {
   if (!(await evaluate(S, CLOSED))) await close(S);
   await wait(1000);
+  // What the page's service worker answers counts no bytes on the wire.
+  await S("Network.setBypassServiceWorker", { bypass: true });
   net.start();
   await openCard(S, id);
   await quiet(net, 1000);
+  await S("Network.setBypassServiceWorker", { bypass: false });
+  if (net.read().bytes === 0) throw new Error("opening the long chat counted no bytes of its context");
   budget("chat-open-bytes", net.read().bytes, "bytes", 200_000);
   budget("details-built-closed", await evaluate(S, `[...document.querySelectorAll('#panel .log .row:not(.expanded) > .detail, #panel .log .member:not(.open) > .prose')]
     .reduce((n, d) => n + d.querySelectorAll('*').length + d.childNodes.length, 0)`), "nodes", 0);
