@@ -1233,7 +1233,9 @@ cancel it.",
             local(wake.due)
         );
     }
-    let listening: Vec<String> = (state.listening(call).iter())
+    let spawned = |c: CallId| state.members(Scope::Spawn(c)).next().is_some();
+    let listening: Vec<String> = (state.unheard(call).iter())
+        .filter(|_| spawned(call))
         .map(|t| format!("`{}`", t.name))
         .collect();
     let cut = state.origin(call).and_then(|r| state.interrupted(r));
@@ -1265,7 +1267,7 @@ as `{}`: its result comes to you when it ends, or `stop` it.",
         (false, Some(Draining::Interrupting)) => "Max interrupted you to be heard now".into(),
         (false, Some(_)) => "Max stopped you".into(),
         (false, None) if !listening.is_empty() => format!(
-            "{} waits to hear from you, so this would never end by itself",
+            "{}, started in this response, waits to hear from you, and would never end by itself",
             listening.join(", ")
         ),
         (false, None) => {
@@ -1285,9 +1287,19 @@ as `{}`: its result comes to you when it ends, or `stop` it.",
         true => "This keeps running",
         false => "This has not started, and runs in its turn",
     };
+    let beside = (state
+        .origin(call)
+        .and_then(|r| state.response(r))
+        .into_iter())
+    .flat_map(|r| &r.calls)
+    .any(|c| *c != call && spawned(*c) && state.call(*c).is_some_and(|r| r.backgrounded.is_some()));
+    let all = match beside && spawned(call) {
+        true => " If you need the others' results with it, `wait` `on` them with `all`.",
+        false => "",
+    };
     format!(
         "{why}. {goes_on} in the background as {}. \
-Its result comes to you as a message when it settles.",
+Its result comes to you as a message when it settles.{all}",
         meta::background_name(state, call)
     )
 }

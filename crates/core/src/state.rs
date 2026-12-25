@@ -598,8 +598,8 @@ pub enum Todo {
     /// Move these calls of the task's round to the background, in one
     /// batch ([`CallEvent::Backgrounded`]): every call still outstanding
     /// the words' grace after both it was made and words reached the task
-    /// ([`State::backgrounds`]), a spawn with a member waiting to hear from
-    /// it, or the spawns of a round Max interrupted.
+    /// ([`State::backgrounds`]), the spawns of a round one of whose agents
+    /// waits to hear from it, or those of a round Max interrupted.
     Background(TaskId, Vec<CallId>),
     /// An autonomous task ended its turn with background work running and
     /// has not been told what that means: deliver [`Prompt::Lingering`].

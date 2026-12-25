@@ -229,13 +229,25 @@ impl State {
             .collect()
     }
 
+    /// The agents started by the spawns of `call`'s response that wait to hear
+    /// from its task ([`State::listening`]). A round on any of those spawns
+    /// would keep them waiting until the last of its agents is done.
+    pub fn unheard(&self, call: CallId) -> Vec<&Task> {
+        (self.open.made_in.get(&call))
+            .and_then(|m| self.model_calls.get(m))
+            .into_iter()
+            .flat_map(|response| &response.calls)
+            .flat_map(|c| self.listening(*c))
+            .collect()
+    }
+
     /// The calls of the task's round the brain moves to the background now
-    /// ([`Todo::Background`]): its held calls ([`State::held`]) and a spawn
-    /// with a member waiting to hear from it ([`State::listening`]) at once;
-    /// each that has had the words' grace since it was made, once words
-    /// have waited as long for the round to end by itself
-    /// ([`State::spoken_to`]), so a quick call made after they came (a last
-    /// response's report among them) ends in its own time; while Max
+    /// ([`Todo::Background`]): its held calls ([`State::held`]), and all its
+    /// spawns once one of their agents waits to hear from it
+    /// ([`State::unheard`]), at once; each that has had the words' grace since
+    /// it was made, once words have waited as long for the round to end by
+    /// itself ([`State::spoken_to`]), so a quick call made after they came (a
+    /// last response's report among them) ends in its own time; while Max
     /// interrupts it, its spawns, whose scopes his interrupt never stops.
     /// Never a fresh context's attachments, and never a wait, which words
     /// settle instead ([`Todo::Settle`]).
@@ -246,7 +258,9 @@ impl State {
         if step.response.is_none() {
             return Vec::new();
         }
-        let now_due = |c: CallId| self.held(c) || !self.listening(c).is_empty();
+        let spawned = |c: CallId| self.open.scopes.contains_key(&Scope::Spawn(c));
+        let unheard = (step.outstanding.first()).is_some_and(|c| !self.unheard(*c).is_empty());
+        let now_due = |c: CallId| self.held(c) || unheard && spawned(c);
         match task.drain() {
             None => {
                 let grace = self.spoken_to(task, Some(now));
@@ -264,7 +278,7 @@ impl State {
                     .collect()
             }
             Some(Draining::ToMax | Draining::Stopping) => (step.outstanding.iter())
-                .filter(|c| self.open.scopes.contains_key(&Scope::Spawn(**c)) || self.held(**c))
+                .filter(|c| spawned(**c) || self.held(**c))
                 .copied()
                 .collect(),
             // Every call of the round at once, but a wait, which his words
