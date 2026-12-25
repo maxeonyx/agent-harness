@@ -1097,8 +1097,15 @@ function edges(P, W) {
 function within(E, L, R) {
   let first = Infinity, last = -Infinity;
   const n = L.length;
+  // The edge's pieces that are by the band: few of a long line's.
+  const close = [], [x0, y0, x1, y1] = box([...L, ...R], 0);
+  for (let i = 2; i < E.length; i += 2) {
+    const px = E[i - 2], py = E[i - 1], x = E[i], y = E[i + 1];
+    if ((px >= x0 || x >= x0) && (px <= x1 || x <= x1) && (py >= y0 || y >= y0) && (py <= y1 || y <= y1)) close.push(i);
+  }
+  if (!close.length) return null;
   const side = (ax, ay, bx, by) => {
-    for (let i = 2; i < E.length; i += 2) {
+    for (const i of close) {
       const px = E[i - 2], py = E[i - 1], rx = E[i] - px, ry = E[i + 1] - py, sx = bx - ax, sy = by - ay, d = rx * sy - ry * sx;
       if (d === 0) continue;
       const t = ((ax - px) * sy - (ay - py) * sx) / d, u = ((ax - px) * ry - (ay - py) * rx) / d;
