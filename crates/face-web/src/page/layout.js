@@ -1140,11 +1140,12 @@ const f1 = (v) => {
   const a = k < 0 ? -k : k, q = Math.floor(a / 10), r = a - 10 * q;
   return (k < 0 ? "-" : "") + (r ? q + "." + r : "" + q);
 };
-// A line's points (x and y in turn), as a stroke's path.
+// A line's points (x and y in turn), as a stroke's path. Pieces are joined
+// at the end: text grown by `+=` keeps every piece, six times its size.
 export function polyline(P) {
-  let s = "M" + f1(P[0]) + "," + f1(P[1]);
-  for (let i = 2; i < P.length; i += 2) s += "L" + f1(P[i]) + "," + f1(P[i + 1]);
-  return s;
+  const s = ["M" + f1(P[0]) + "," + f1(P[1])];
+  for (let i = 2; i < P.length; i += 2) s.push("L" + f1(P[i]) + "," + f1(P[i + 1]));
+  return s.join("");
 }
 // A line's two edges, its left and its right, `W` wide at each point: their
 // points, as `P`'s.
@@ -1197,11 +1198,11 @@ function inside(x, y, L, R) {
 // and none of it within the bands of the lines over it (`over`: each its
 // points and widths), whose edges cut its two edges each where it meets
 // them, so a gap is parallel to the line over it.
-export function outlines(P, W, dashed, over) {
+export function outlines(P, W, dashed, over, skip = 0) {
   const [L, R] = edges(P, W), n = P.length / 2;
   // What is drawn: from a place on the left and one on the right, to another
   // of each.
-  let drawn = dashed ? dashes(P).map(([a, b]) => [a, a, b, b]) : [[0, 0, n - 1, n - 1]];
+  let drawn = dashed ? dashes(P, skip).map(([a, b]) => [a, a, b, b]) : [[0, 0, n - 1, n - 1]];
   for (const g of over) {
     const [gl, gr] = edges(g.P, g.W ? g.W.map((w) => w + 2 * GAP) : new Float64Array(g.P.length / 2).fill(LIFE + 2 * GAP));
     const l = within(L, gl, gr), r = within(R, gl, gr) ?? l;
@@ -1209,25 +1210,26 @@ export function outlines(P, W, dashed, over) {
     const [la, lb] = l ?? r, [ra, rb] = r;
     drawn = drawn.flatMap(([a, b, c, d]) => [[a, b, Math.min(c, la), Math.min(d, ra)], [Math.max(a, lb), Math.max(b, rb), c, d]].filter(([a, b, c, d]) => c > a && d > b));
   }
-  let s = "";
+  const s = [];
   const point = (E, at) => {
     const i = Math.min(n - 2, Math.floor(at)), u = at - i;
     return f1(E[2 * i] + (E[2 * i + 2] - E[2 * i]) * u) + "," + f1(E[2 * i + 1] + (E[2 * i + 3] - E[2 * i + 1]) * u);
   };
   for (const [a, b, c, d] of drawn) {
-    s += "M" + point(L, a);
-    for (let i = Math.floor(a) + 1; i < c; i++) s += "L" + f1(L[2 * i]) + "," + f1(L[2 * i + 1]);
-    s += "L" + point(L, c) + "L" + point(R, d);
-    for (let i = Math.ceil(d) - 1; i > b; i--) s += "L" + f1(R[2 * i]) + "," + f1(R[2 * i + 1]);
-    s += "L" + point(R, b) + "Z";
+    s.push("M" + point(L, a));
+    for (let i = Math.floor(a) + 1; i < c; i++) s.push("L" + f1(L[2 * i]) + "," + f1(L[2 * i + 1]));
+    s.push("L" + point(L, c) + "L" + point(R, d));
+    for (let i = Math.ceil(d) - 1; i > b; i--) s.push("L" + f1(R[2 * i]) + "," + f1(R[2 * i + 1]));
+    s.push("L" + point(R, b) + "Z");
   }
-  return s;
+  return s.join("");
 }
-// A line's dashes, DASH drawn and DASH_GAP not: where each starts and ends.
-const DASH = 3.5, DASH_GAP = 3;
-function dashes(P) {
+// A line's dashes, DASH drawn and DASH_GAP not, the first `skip` along it:
+// where each starts and ends.
+export const DASH = 3.5, DASH_GAP = 3;
+function dashes(P, skip) {
   const out = [];
-  let next = 0, len = 0, a = null;  // the length at which the next dash starts or ends
+  let next = skip, len = 0, a = null;  // the length at which the next dash starts or ends
   for (let i = 2; i < P.length; i += 2) {
     const d = Math.hypot(P[i] - P[i - 2], P[i + 1] - P[i - 1]);
     while (next <= len + d && d > 0) {
@@ -1239,6 +1241,37 @@ function dashes(P) {
   if (a !== null) out.push([a, P.length / 2 - 1]);
   return out;
 }
+// A dashed line in lengths of `size` or a little more, each a line of its own
+// that draws its part of the whole's dashes, so the ones out of sight need no
+// drawing: cut at points of the line, between two dashes, with the lines over
+// it there.
+export function lengths(r, size) {
+  const { P, W } = spaced(r, size / 4), n = P.length / 2, over = r.gaps.map((g) => box(g.P, CELL)), out = [];
+  for (let i = 1, len = 0, from = 0, skip = 0, next = size; i < n; i++) {
+    len += Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
+    const into = len % (DASH + DASH_GAP);
+    if (i < n - 1 && (len < next || into < DASH)) continue;
+    const part = P.subarray(2 * from, 2 * i + 2), [x0, y0, x1, y1] = box(part, 0);
+    const gaps = r.gaps.filter((_, k) => over[k][0] <= x1 && over[k][2] >= x0 && over[k][1] <= y1 && over[k][3] >= y0);
+    const w = W && W.subarray(from, i + 1), even = !gaps.length && (!w || w.every((v) => v === w[0]));
+    out.push({ ...r, P: part, W: even ? null : w, width: w ? w[0] : LIFE, skip, gaps });
+    from = i; skip = DASH + DASH_GAP - into; next = len + size;
+  }
+  return out;
+}
+// A line's points and widths, with more along a straight stretch, which is
+// two points however long it is, for none to be over `by` below the last.
+function spaced({ P, W }, by) {
+  const n = P.length / 2, p = [P[0], P[1]], w = [W?.[0]], down = (i) => P[2 * i + 1] - P[2 * i - 1];
+  let i = 1;
+  while (i < n && down(i) <= by) i++;
+  if (i === n) return { P, W };
+  for (i = 1; i < n; i++) {
+    const x = P[2 * i - 2], y = P[2 * i - 1], m = Math.max(1, Math.ceil(down(i) / by));
+    for (let j = 1; j <= m; j++) { p.push(x + (P[2 * i] - x) * j / m, y + down(i) * j / m); if (W) w.push(W[i - 1] + (W[i] - W[i - 1]) * j / m); }
+  }
+  return { P: Float64Array.from(p), W: W && Float64Array.from(w) };
+}
 // Points moved by `at`, which takes and gives an [x, y].
 function moved(P, at) {
   const out = new Float64Array(P.length);
@@ -1246,13 +1279,21 @@ function moved(P, at) {
   return out;
 }
 // Whether a line is filled outlines, or a stroke: one width all along, with
-// no dash or gap.
-export const filled = (r) => !!r.W || r.dashed || r.gaps.length > 0;
+// no gap.
+export const filled = (r) => !!r.W || r.gaps.length > 0;
 // A line's path, as laid out, or with its points moved by `at` and those of
 // the lines over it by `ats`.
 export function path(r, at = null, ats = []) {
   const P = at ? moved(r.P, at) : r.P;
-  return filled(r) ? outlines(P, r.W, r.dashed, r.gaps.map((g, i) => (ats[i] ? { P: moved(g.P, ats[i]), W: g.W } : g))) : polyline(P);
+  return filled(r) ? outlines(P, r.W, r.dashed, r.gaps.map((g, i) => (ats[i] ? { P: moved(g.P, ats[i]), W: g.W } : g)), r.skip) : polyline(r.skip ? after(P, r.skip) : P);
+}
+// A line's points from `skip` along it on.
+function after(P, skip) {
+  let i = 2, d;
+  while ((d = Math.hypot(P[i] - P[i - 2], P[i + 1] - P[i - 1])) <= skip && i < P.length - 2) { skip -= d; i += 2; }
+  const Q = P.slice(i - 2), u = Math.min(1, skip / d);
+  Q[0] += (Q[2] - Q[0]) * u; Q[1] += (Q[3] - Q[1]) * u;
+  return Q;
 }
 
 // ─── A project, laid out and its lines drawn ───────────────────────────────

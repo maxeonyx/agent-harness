@@ -3,7 +3,7 @@ import { BIG, byId, centre, glyph, graph, isDone, laid, layout, look, positions,
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, mapAsLeft, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
 import { layer, MARK, session, STATES } from "./blobs.js";
 import { ICON, ROLE } from "./icons.js";
-import { filled, LIFE, LINE, path } from "./layout.js";
+import { DASH, DASH_GAP, filled, lengths, LIFE, LINE, path } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderCorner } from "./chrome.js";
 import { go, goStaying, hashed, moving, NEW, openId, renderPanel, showable } from "./card.js";
@@ -287,10 +287,10 @@ export function openAt(n) {
 
 // The lines: an edge's line as laid out, bent to follow its two ends
 // wherever they are shown, each point moving as the end nearer it does.
-// Lines of one colour and kind are one path: the filled ones (tapers,
-// dashes, and what a line over them leaves of the ones under it; each wound
-// the same way, so where they overlap they fill as one), the ones that pass
-// under others first, and the strokes. Then each finished call's gear.
+// Lines of one colour and kind are one path: the filled ones (tapers, and
+// what a line over them leaves of the ones under it; each wound the same
+// way, so where they overlap they fill as one), the ones that pass under
+// others first, and the strokes. Then each finished call's gear.
 // Nothing is masked: a mask is a picture of its own for each tile of the
 // screen, and made the lines fifteen times what they cost to draw.
 //
@@ -339,7 +339,7 @@ function line(key, r, bent) {
   const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over));
   return !at && ats.every((a) => !a) ? asLaid(r) : path(r, at, ats);
 }
-const ink = (r) => (filled(r) ? { fill: r.colour } : { fill: "none", stroke: r.colour, "stroke-width": LIFE, "stroke-linejoin": "round" });
+const ink = (r) => (filled(r) ? { fill: r.colour } : { fill: "none", stroke: r.colour, "stroke-width": r.width ?? LIFE, "stroke-linejoin": "round", ...(r.dashed && { "stroke-dasharray": `${DASH} ${DASH_GAP}` }) });
 // A layer of lines: its group, moved by `at`, holding one for each project
 // in it, moved to where the project sits (a path moved alone costs a frame
 // more), which holds a group for each kind and colour of path, in their order.
@@ -367,10 +367,10 @@ function groupOf(L, P, rank) {
 }
 // A finished call's gear: green done, red failed, grey stopped.
 const GEAR = { green: "#4f8a55", red: "#b3352c", faint: "#a19f96" };
-// Stacked in this order: the lines under others, fills, strokes, gears,
+// Stacked in this order: the lines under others, dashes, fills, strokes, gears,
 // each kind in the order of its colours.
 const COLOURS = [...Object.values(LINE), ...Object.values(GEAR)];
-const rankOf = (kind, colour) => "ufsg".indexOf(kind) * COLOURS.length + COLOURS.indexOf(colour);
+const rankOf = (kind, colour) => "udfsg".indexOf(kind) * COLOURS.length + COLOURS.indexOf(colour);
 // A share: lines (their `keys` and `routes`) or gears (each one's colour,
 // centre and radius) that move with one piece, or all of a project's `bent`
 // lines; the `box` they are in; the `paths` it is drawn in, by their keys,
@@ -408,7 +408,7 @@ function bentInSight(key, r, P) {
 }
 function drawShare(S, P) {
   const W = new Map(), add = (kind, colour, d, attrs) => {
-    const k = `${kind}${colour}`;
+    const k = `${kind}${colour}${attrs["stroke-width"] ?? ""}`;
     let w = W.get(k);
     if (!w) W.set(k, w = { parts: [], attrs, rank: rankOf(kind, colour) });
     w.parts.push(d);
@@ -417,7 +417,7 @@ function drawShare(S, P) {
     const r = S.routes[j];
     if (S.bent && !bentInSight(S.keys[j], r, P)) continue;
     const d = line(S.keys[j], r, S.bent);
-    if (d) add(r.gaps.length || r.dashed ? "u" : r.W ? "f" : "s", r.colour, d, ink(r));
+    if (d) add(r.gaps.length || (r.dashed && r.W) ? "u" : r.dashed ? "d" : r.W ? "f" : "s", r.colour, d, ink(r));
   }
   for (const { colour, x, y, radius } of S.gears) add("g", colour, gear(x, y, radius), { fill: colour, "fill-rule": "evenodd" });
   for (const [k, w] of W) {
@@ -445,8 +445,12 @@ function drawShare(S, P) {
 // changed, and it is the same `project` (where it sits its `at`, and `dx`
 // and `dy`). Shorter runs are drawn again less, but every path costs each
 // frame that draws anything: with 600 paths, 10 ms to sort them into layers;
-// with 200, 2.
+// with 200, 2. A dashed line is cut into lengths that each fit a band, each
+// a row of its own: a gap or a taper in it, where each dash is a shape of a
+// hundred letters, then costs only the length it is in, not every dash of a
+// line that can run down a whole project, beside hundreds more.
 const BAND = 1024;
+const partsOf = once((r) => (r.dashed ? lengths(r, .75 * BAND) : [r]));
 // Which band: a number of its own for each place and depth.
 function bandOf(y0, y1) {
   let deep = BAND;
@@ -454,8 +458,8 @@ function bandOf(y0, y1) {
   return Math.max(0, Math.floor(y0 / deep)) * 64 + Math.log2(deep);
 }
 function runsOf(l, was) {
-  const box = new Map(l.boxes.map(([id], k) => [id, k])), row = new Map(l.lines.map(([key], i) => [key, i]));
-  const rows = l.lines.map(([key, r]) => { const [a, b] = ends(r, key); return { key, r, a: box.get(a) ?? -1, b: box.get(b) ?? -1, over: r.gaps.map((g) => row.get(g.over) ?? -1) }; });
+  const box = new Map(l.boxes.map(([id], k) => [id, k])), drawn = l.lines.flatMap(([key, r]) => partsOf(r).map((part) => [key, part])), row = new Map(drawn.map(([key], i) => [key, i]));
+  const rows = drawn.map(([key, r]) => { const [a, b] = ends(r, key); return { key, r, a: box.get(a) ?? -1, b: box.get(b) ?? -1, over: r.gaps.map((g) => row.get(g.over) ?? -1) }; });
   const runs = new Map();
   const put = (kind, name, i) => {
     let run = runs.get(name);
