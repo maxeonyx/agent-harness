@@ -103,7 +103,7 @@ function theLog() {
 export function closeLog(all = true) {
   const s = logState;
   if (!s) return;
-  logState = gliding = null;
+  logState = gliding = kept.at = null;
   s.abort.abort();
   for (const o of [s.inSight, s.nearby, s.cuts, s.soon, s.nearEnd, s.atTail]) o.disconnect();
   clearTimeout(s.model?.timer);
@@ -1015,22 +1015,20 @@ function drawPast(d, into, entries, i, t, only) {
 // the top of the view (the innermost, where a context a compaction replaced is
 // drawn inside one) is read before the change and put back in the same frame,
 // so whatever the change adds or takes away above it, the text under his eyes
-// does not move. Past them all it is the chat's page. A scroll holds whole
-// pixels of the screen, so the part of one it could not move by is `owed` to
-// the next change: many in a row move his text no further than one does.
-let owed = 0;
+// does not move. Past them all it is the chat's page. The browser rounds a
+// scroll to a whole pixel, so a block still within one of where the last change
+// was to leave it (`kept`) is put back there: a read drawn in many slices
+// would creep otherwise.
+let kept = { at: null, y: 0 };
 export function keep(change) {
   const at = atTop(".chunk, .chunk > *, .compaction > *").at ?? leafEl;
-  const y = at.getBoundingClientRect().top;
+  let y = at.getBoundingClientRect().top;
+  if (kept.at === at && Math.abs(kept.y - y) < 1) y = kept.y;
+  kept = { at, y };
   change();
   const s = logState;
   if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
-  else if (at.isConnected) {
-    const to = scrollEl.scrollTop + (at.getBoundingClientRect().top - y) / shrunk() + owed;
-    scrollEl.scrollTop = to;
-    owed = to - scrollEl.scrollTop;
-    if (Math.abs(owed) >= 1) owed = 0; // the scroll's end stopped it
-  }
+  else if (at.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
   gliding?.();
 }
 // How much smaller than its size the log shows, as a card flies: a distance
