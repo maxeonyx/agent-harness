@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# What an agent tells Max while it works. A scripted chat presents a long
+# What Max and an agent say after its page. A scripted chat presents a long
 # page, he asks something from it, and the agent answers with `message` to
 # `max` and works on:
-#   (a) from the page's end, the answer comes into view below the page;
+#   (a) from the page's end, his words stay in view below the page, and the
+#       answer comes into view below them;
 #   (b) from mid-page, in a small window and with four of them, the page
 #       stays where it was under his eyes, a press of "N new" takes him to
 #       them, and he can still scroll to the page's last line;
@@ -31,15 +32,17 @@ a=$(chat) b=$(chat)
 failed=0
 check() { if [[ $(grep -oP "^\"\Q$1\E \K[^\"]*" <<<"$3") == "$2" ]]; then echo "ok   $1: $2"; else echo "FAIL $1, not $2: $(grep "$1" <<<"$3" || true)"; failed=1; fi; }
 IFS=$'\n'; set -f
-view='const v = document.querySelector(".scroll"), r = (e) => e.getBoundingClientRect(), told = [...document.querySelectorAll(".told > *")];'
+view='const v = document.querySelector(".scroll"), r = (e) => e.getBoundingClientRect(), told = [...document.querySelectorAll(".told > :not(.said)")], his = [...document.querySelectorAll(".told > .said")];'
 m() { printf '%s\n' eval "(() => { $view return \"$1 \" + ($2); })()"; }
 inview='told.length > 0 && r(told.at(-1)).bottom <= r(v).bottom && r(told.at(-1)).top >= r(v).top'
 
 out=$(drive page --timeout 60 open "$a" wait ".sheet h2" sleep 1500 \
   eval "(() => { $view v.scrollTop = v.scrollHeight; return 'end'; })()" \
   type textarea "$(tell 'Yes, I can use `sudo` here, so I raised the limit myself.') $work
-${page/Paragraph 1 of/The new version of}" click .send sleep 900 click .send sleep 3000 shot "$shots/a-end.png" $(m "(a) in view" "$inview") \
-  reply sleep 1500 $(m "(c) next page" 'told.length') $(m "(c) in the history" '[...document.querySelectorAll(".log .prose")].filter((e) => e.textContent.includes("raised the limit")).length'))
+${page/Paragraph 1 of/The new version of}" click .send sleep 900 click .send sleep 700 $(m "(a) his words" 'his.length === 1 && r(his[0]).top < r(v).bottom && r(his[0]).bottom > r(v).top') \
+  sleep 2300 shot "$shots/a-end.png" $(m "(a) in view" "$inview") \
+  reply sleep 1500 $(m "(c) next page" 'told.length + his.length') $(m "(c) in the history" '[...document.querySelectorAll(".log .prose")].filter((e) => e.textContent.includes("raised the limit")).length'))
+check "(a) his words" true "$out"
 check "(a) in view" true "$out"
 check "(c) next page" 0 "$out"
 check "(c) in the history" 1 "$out"

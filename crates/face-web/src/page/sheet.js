@@ -1,8 +1,8 @@
-import { $, diagram, el, fail, leafEl, nextFrame, panel, reduced, scrollEl, SLICE, unlinked } from "./base.js";
+import { $, clock, diagram, el, fail, leafEl, nextFrame, panel, reduced, scrollEl, SLICE, unlinked } from "./base.js";
 import { flight, landed } from "./camera.js";
 import { openId } from "./card.js";
 import DOMPurify from "dompurify";
-import { passage, reconcile, shrunk } from "./log.js";
+import { passage, reconcile, said, shrunk, unheard } from "./log.js";
 import { byId, detailOf, shortName } from "./map.js";
 import { closeup, reopen } from "./closeup.js";
 import { hoverable } from "./hover.js";
@@ -30,10 +30,13 @@ import { hoverable } from "./hover.js";
 // it tints for a moment what it drew. His next page, most of it new, is shown
 // from its top once nothing he was reading is left, or he had read to the end.
 const sheetEl = $(".sheet", panel);
-// What its agent has told Max since he was shown the page, below it: his
-// next page takes its place, and the history above has it where it was said.
+// What Max and its agent have said since he was shown the page, below it,
+// ending with what he sent that the agent has not read: his next page takes
+// its place, and the history above has what was read where it was said.
 export const toldEl = $(".told", panel);
-const told = (t) => detailOf(t.id).told ?? [];
+const since = (t) => detailOf(t.id).since ?? [];
+// How much of it he was told: his own words are no news to him.
+const told = (id) => since({ id }).filter((m) => m.by).length;
 // A press on a picture fills the window with it; one that asks the browser for
 // a tab still gets one. The reply box keeps the focus, if it has it.
 const pictureAt = (e) => e.target.closest(".picture > a, .pictures > a");
@@ -86,7 +89,10 @@ export function renderSheet(t) {
       fail(`drawing ${t.name}'s page`, e);
     }
   }
-  reconcile(toldEl, told(t).map((m) => [m.call, () => passage(m.words)]));
+  reconcile(toldEl, [
+    ...since(t).map((m) => m.by ? [m.by, () => passage(m.words)] : [`${m.at} ${m.content}`, () => said(m.content, clock(m.at))]),
+    ...unheard(t),
+  ]);
   reopen(sheetEl, t.id);
   return { fresh: sheetUnseen(t), first, next };
 }
@@ -154,7 +160,7 @@ const shown = (p) => `${p.version} ${p.held}`;
 export function sheetSeen() {
   const { task, page } = sheetEl;
   if (!page || task !== openId || document.hidden || below() <= -scrollEl.clientHeight) return;
-  const at = { page: shown(page), told: toldEl.childElementCount };
+  const at = { page: shown(page), told: told(task) };
   if (scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop >= 1) {
     const { top } = scrollEl.getBoundingClientRect(), blocks = [...sheetEl.children];
     const block = blocks.findIndex((b) => b.getBoundingClientRect().bottom > top);
@@ -165,7 +171,7 @@ export function sheetSeen() {
 scrollEl.addEventListener("scrollend", sheetSeen);
 export function sheetUnseen(t) {
   const p = t && detailOf(t.id).page;
-  return !!p && !hasLanded(t.id, p) && told(t).length === 0;
+  return !!p && !hasLanded(t.id, p) && told(t.id) === 0;
 }
 // Takes the chat to its page, if it has one: to its top.
 export function toSheet() {
@@ -179,7 +185,7 @@ export function toStart(t) {
   if (sheetUnseen(t)) return toSheet();
   rest();
   const at = landed.get(t.id), p = detailOf(t.id).page;
-  const block = at?.page === shown(p) && at.told === told(t).length ? sheetEl.children[at.block] : undefined;
+  const block = at?.page === shown(p) && at.told === told(t.id) ? sheetEl.children[at.block] : undefined;
   scrollEl.scrollTop = block ? scrollEl.scrollTop + (block.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) / shrunk() - at.off : scrollEl.scrollHeight;
 }
 // How far the view's top is below the page's: negative in the history.

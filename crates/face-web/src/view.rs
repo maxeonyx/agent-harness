@@ -26,7 +26,7 @@ use harness_core::task::{
 use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, FaceRow, RowValue};
 use harness_program::filter;
-use harness_program::meta;
+use harness_program::meta::{self, Passed};
 use harness_program::open;
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
@@ -614,20 +614,26 @@ fn detail(state: &State, value: Text, t: &Task, cuts: BTreeMap<EntryId, String>)
             }))
         })
         .collect();
-    // What it has told him since he was shown the page, which is drawn below
-    // it: until a newer page takes its place, that is the chat's end.
-    let told: Vec<Value> = (state.page(t.id).and_then(|p| p.versions.last()))
-        .map(|v| meta::told(state, value, t, v.at))
+    // What they have said to each other since he was shown the page, which is
+    // drawn below it: until a newer page takes its place, that is the chat's end.
+    let since: Vec<Value> = (state.page(t.id).and_then(|p| p.versions.last()))
+        .map(|v| meta::since(state, value, t, v.at))
         .unwrap_or_default()
         .into_iter()
-        .map(|(call, words)| json!({"call": call.to_string(), "words": words}))
+        .map(|passed| match passed {
+            Passed::His { words, at } => json!({
+                "at": at.0,
+                "content": value(words).map(|b| crate::by_reference(&format!("/picture/{words}"), b)),
+            }),
+            Passed::Its { by, words } => json!({"by": by, "words": words}),
+        })
         .collect();
     if page.is_none() && cuts.is_empty() && pending.is_empty() && settled.is_empty() {
         return None;
     }
     Some(json!({
         "page": page,
-        "told": told,
+        "since": since,
         "cuts": (cuts.into_iter())
             .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
             .collect::<Vec<_>>(),

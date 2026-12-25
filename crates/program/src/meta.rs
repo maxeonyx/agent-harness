@@ -39,11 +39,11 @@ use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
 pub use harness_core::task::SPAWN;
-use harness_core::task::{Called, Mode, OPEN_CHAT, Outcome, Phase, Scope, Task};
+use harness_core::task::{Called, Mode, OPEN_CHAT, Outcome, PRESENT, Phase, Scope, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
-use crate::render::{Values, blocks, carried, text, writers};
+use crate::render::{Values, blocks, carried, text, visible, writers};
 
 pub const COMPACT_AND_CONTINUE: &str = "compact_and_continue";
 pub const COMPACT_AND_REPORT: &str = "compact_and_report";
@@ -1197,7 +1197,7 @@ fn landed(state: &State, owner: &Task, input: &Value) -> Vec<(String, CallId)> {
 /// What a `message` asks for.
 pub enum Telling {
     /// Words for Max, in the agent's chat with him. The call holds them, so
-    /// nothing else is stated: his page draws them from it ([`told`]).
+    /// nothing else is stated: his page draws them from it ([`since`]).
     Max,
     /// Words for the task `to`, Max's words handed on with them, and what the
     /// call says.
@@ -1216,32 +1216,47 @@ pub const TOLD: &str =
 /// Whom a `message` names to tell Max.
 pub const HIM: &str = "max";
 
-/// What the agent of the chat `task` has told Max since `after`, oldest first:
-/// each call and its words. It reads the chat back from its head only as far
-/// as that, through any compaction.
-pub fn told(
+/// What one of them said, in a chat of Max's ([`since`]).
+pub enum Passed {
+    /// Words he sent, and when.
+    His { words: ValueId, at: Timestamp },
+    /// Words its agent told him: with the call that did, or the response that
+    /// ended its turn.
+    Its { by: String, words: String },
+}
+
+/// What Max and the agent of the chat `task` have said to each other since
+/// `after`, oldest first: his words that a request since has read, and its
+/// answers, each `message` to him and, once he has said something, the text
+/// that ended a turn. It reads the chat back from its head only as far as
+/// that, through any compaction.
+pub fn since(
     state: &State,
     value: &dyn Fn(ValueId) -> Option<Vec<u8>>,
     task: &Task,
     after: Timestamp,
-) -> Vec<(CallId, String)> {
-    let mut told = Vec::new();
+) -> Vec<Passed> {
+    // Each, and whether it only answers him.
+    let mut since = Vec::new();
     let mut at = task.head();
     while let Some(entry) = at {
-        at = match state.compacted(entry) {
+        let compacted = state.compacted(entry);
+        at = match compacted {
             Some(replaced) => Some(replaced.from),
             None => state.entry(entry).and_then(Entry::parent),
         };
-        let Some(response) = state.response(entry) else {
-            continue;
-        };
-        if response.sent.at <= after {
-            break;
-        }
-        for id in response.calls.iter().rev() {
+        if let Some(response) = state.response(entry) {
+            if response.sent.at <= after {
+                break;
+            }
             // A program's words are its agent's.
-            let within = state.call(*id).into_iter().flat_map(|r| r.calls.iter());
-            let found = std::iter::once(id).chain(within).filter_map(|id| {
+            let calls: Vec<CallId> = (response.calls.iter())
+                .flat_map(|id| {
+                    let within = state.call(*id).into_iter().flat_map(|r| r.calls.iter());
+                    std::iter::once(*id).chain(within.copied())
+                })
+                .collect();
+            let told = |id: &CallId| {
                 let record = state.call(*id)?;
                 if record.call.tool != MESSAGE
                     || !matches!(record.outcome(), Some(CallOutcome::Completed(_)))
@@ -1249,14 +1264,58 @@ pub fn told(
                     return None;
                 }
                 let input: Value = serde_json::from_slice(&value(record.call.input)?).ok()?;
-                (input["to"] == HIM).then(|| Some((*id, input["words"].as_str()?.to_owned())))?
-            });
-            let found: Vec<_> = found.collect();
-            told.extend(found.into_iter().rev());
+                (input["to"] == HIM).then_some(())?;
+                Some(Passed::Its {
+                    by: id.to_string(),
+                    words: input["words"].as_str()?.to_owned(),
+                })
+            };
+            since.extend(
+                calls
+                    .iter()
+                    .rev()
+                    .filter_map(told)
+                    .map(|told| (told, false)),
+            );
+            let presents = |id: &CallId| state.call(*id).is_some_and(|r| r.call.tool == PRESENT);
+            if calls.is_empty() || calls.iter().any(presents) {
+                let words = match state.entry(entry) {
+                    Some(Entry::Message { message, .. }) => value(message.content),
+                    _ => None,
+                };
+                let words = words.map(|w| visible(&w)).unwrap_or_default();
+                if !words.trim().is_empty() {
+                    let by = entry.to_string();
+                    since.push((Passed::Its { by, words }, true));
+                }
+            }
+            continue;
         }
+        // A request's entries are read at its last.
+        let renders = match (compacted, state.request(entry)) {
+            (Some(carry), _) => &carry.renders,
+            (None, Some(request)) => &request.call.renders,
+            (None, None) => continue,
+        };
+        let his = renders.iter().rev().filter_map(|span| {
+            let Rendered::Delivery(id) = span.from else {
+                return None;
+            };
+            let delivered = state.delivery(id)?;
+            let Content::Words(words) = delivered.delivery.content else {
+                return None;
+            };
+            let at = delivered.at.at;
+            (state.script(words, at).is_none()).then_some((Passed::His { words, at }, false))
+        });
+        since.extend(his);
     }
-    told.reverse();
-    told
+    let mut asked = false;
+    let mut kept = |(passed, answers): (Passed, bool)| {
+        asked |= matches!(passed, Passed::His { .. });
+        (asked || !answers).then_some(passed)
+    };
+    since.into_iter().rev().filter_map(&mut kept).collect()
 }
 
 /// How `to`, a name or a task id, finds `task`.

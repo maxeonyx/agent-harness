@@ -503,8 +503,8 @@ export async function renderLog(t) {
   if (logState !== s || s.seen !== seen) return;
   stick(() => drawTail(s, t));
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t)();
-  const end = atEnd, told = toldEl.childElementCount, { fresh, first, next } = renderSheet(t), drawn = s.head || !t.head;
-  if (end && toldEl.childElementCount > told) unseen(s, 0);
+  const end = atEnd, { fresh, first, next } = renderSheet(t), drawn = s.head || !t.head;
+  if (end && toldEl.childElementCount > 0) unseen(s, 0);
   if (s.at && s.head) {
     s.shown = true;
     s.landing = land(s, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
@@ -1051,17 +1051,20 @@ export function keep(change) {
 export const shrunk = () => scrollEl.getBoundingClientRect().height / scrollEl.offsetHeight || 1;
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
-// When and how they were sent is on hover.
-function said(text, when, cls = "") {
+// When and how they were sent is on hover. A picture shows where it is served,
+// and before that as its name.
+export function said(text, when, cls = "") {
   const d = el("div", `entry said ${cls}`);
   const words = parse(text);
-  const parts = Array.isArray(words) ? words.map((w) => saidOn(w.text ?? named(w), w.on)) : [saidOn(text)];
+  const parts = Array.isArray(words) ? words.map((w) => w.source?.url ? w : saidOn(w.text ?? named(w), w.on)) : [saidOn(text)];
   for (const [i, p] of parts.entries()) {
-    if (i > 0 && sameOn(p.on, parts[i - 1].on)) { d.lastChild.lastChild.appendData(`\n${p.text}`); continue; }
+    if (p.source) { d.append(image(p.source)); continue; }
+    if (i > 0 && !parts[i - 1].source && sameOn(p.on, parts[i - 1].on)) { d.lastChild.lastChild.appendData(`\n${p.text}`); continue; }
     const b = bubble(p.text, p.on);
     if (when) b.title = when;
     d.append(b);
   }
+  openable(d, () => [...d.children].some((b) => b.matches(".bubble") && b.scrollHeight > b.clientHeight + 1));
   return d;
 }
 // Beside words he said on something, what it was.
@@ -1593,23 +1596,14 @@ function renderTail(s, t) {
   for (const [id, r] of s.rows) { fillMembers(s, id); r.list?.refill(); }
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
   showCalls(s, t);
-  const { pending } = detailOf(t.id);
+  const { page, pending } = detailOf(t.id);
   replaceStreamed(s, () => drawCuts(s, t));
   const parts = [];
   if (t.waiting?.kind === "model") { const holder = followModel(s, t.waiting.call); parts.push([`model ${t.waiting.call}`, () => holder]); }
   else stopModel(s);
   showBlob(t);
-  // Not read yet: dashed, until the request that reads it.
-  for (const p of pending) {
-    parts.push([JSON.stringify(["pending", p]), () => {
-      const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
-      const words = p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words");
-      if (p.id) words.append(moves([["undo", "Take back", "Take these words back before it reads them: they go back into your draft", () => takeBack(t.id, p.id, p.content)]]));
-      return words;
-    }]);
-  }
-  // Sent from this tab, and not yet taken by a brain.
-  for (const p of sending(t.id)) parts.push([JSON.stringify(["unsent", p]), () => said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words")]);
+  // With a page, his own words are below it (sheet.js).
+  parts.push(...page ? pending.filter((p) => !p.id).map((p) => queued(t, p)) : [...pending.map((p) => queued(t, p)), ...going(t)]);
   if (unbegun(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
   const bad = trouble(t);
   if (bad) parts.push([`trouble ${bad}`, () => el("div", "entry card ended", bad)]);
@@ -1623,6 +1617,17 @@ function renderTail(s, t) {
   if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
   reconcile(s.tail, parts);
 }
+// Delivered and not read yet: dashed, until the request that reads it.
+const queued = (t, p) => [JSON.stringify(["pending", p]), () => {
+  const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
+  const words = p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words");
+  if (p.id) words.append(moves([["undo", "Take back", "Take these words back before it reads them: they go back into your draft", () => takeBack(t.id, p.id, p.content)]]));
+  return words;
+}];
+// Sent from this tab, and not yet taken by a brain.
+const going = (t) => sending(t.id).map((p) => [JSON.stringify(["unsent", p]), () => said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words")]);
+// His words its agent has not read, the oldest first.
+export const unheard = (t) => [...detailOf(t.id).pending.filter((p) => p.id).map((p) => queued(t, p)), ...going(t)];
 // The same, contained: if it throws, a line says so in its place.
 function drawTail(s, t) {
   try { renderTail(s, t); } catch (err) { s.tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err)); }
