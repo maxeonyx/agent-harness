@@ -3,12 +3,12 @@
 # `dev/serve NAME PORT --follow` installs runs every minute, from the
 # build the brain runs.
 #
-#   dev/follow NAME PORT
+#   dev/follow NAME
 #
-# It relaunches harness-NAME.service, serving on PORT, onto the newest
-# commit of main that GitHub has built (check.yml's `build` job), unless
-# the brain runs it already, at most once every 15 minutes, so that pushes
-# close together go out as one. The running build's `harness-limb relaunch`
+# It relaunches harness-NAME.service onto the newest commit of main that
+# GitHub has built (check.yml's `build` job), unless the brain runs it
+# already, at most once every 15 minutes, so that pushes close together go
+# out as one. The running build's `harness-limb relaunch`
 # does the work and judges the new build: it rehearses it beside the brain,
 # which works on, then hands over in seconds, and goes back by itself if
 # the new build doesn't open or dies (crates/limb-machine, relaunch.rs). It
@@ -22,7 +22,7 @@
 # - a relaunch that didn't open;
 # - main's slow checks or its build failing, until they pass again;
 # - the brain's state differing from its records, looked at daily;
-# - its own ticks failing for an hour, as with GitHub or the page down.
+# - its own ticks failing for an hour, as with GitHub down.
 #
 # Each relaunch adds a JSON line to
 # ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time:
@@ -39,8 +39,9 @@ SPACING=900
 ENDS=2h
 
 die() { echo "dev/follow: $*" >&2; exit 1; }
-[[ $# -eq 2 ]] || die "usage: dev/follow NAME PORT"
-name=$1 port=$2 unit=harness-$1.service
+# A unit `dev/serve` made before gives the port too.
+[[ $# -ge 1 ]] || die "usage: dev/follow NAME"
+name=$1 unit=harness-$1.service
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness/$name
 state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/$name
 log=$state/deploys.jsonl
@@ -94,9 +95,10 @@ audit() {
 tick() {
     systemctl --user -q is-active "$unit" || { echo "$unit is not running"; return 0; }
     flock -n "$data/relaunch.lock" true || { echo "a relaunch of $name is under way"; return 0; }
-    local running
-    running=$(curl -sf --max-time 10 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source) ||
-        { echo "$name's face didn't answer on port $port"; return 1; }
+    local pid running
+    pid=$(systemctl --user show -p MainPID --value "$unit")
+    running=$("/proc/$pid/exe" --version)
+    running=${running##* }
     checks
 
     # Main's commits the running build lacks, newest first, and of those
@@ -161,4 +163,6 @@ set -e
 [[ -e $state/failing ]] || touch "$state/failing"
 [[ -n $(find "$state/failing" -mmin +60) ]] &&
     tell "ticks failing since $(stat -c %y "$state/failing")" "dev/follow has failed for over an hour, so $name follows nothing: journalctl --user -u harness-$name-follow"
-exit 1
+# Told here, so the unit has failed only if this could not run at all, which
+# dev/uptime-probe tells of.
+exit 0

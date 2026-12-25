@@ -45,7 +45,7 @@
 # --follow makes the brain follow main: it starts the brain as above
 # if its unit doesn't run (if it does, it relaunches nothing), then installs
 # the user timer harness-NAME-follow.timer, which runs the running build's
-# dev/follow NAME PORT every minute, in harness.slice at the lowest CPU and
+# dev/follow NAME every minute, in harness.slice at the lowest CPU and
 # IO priority; the relaunch it starts leaves that slice (crates/limb-machine).
 # To remove it:
 #   systemctl --user disable --now harness-NAME-follow.timer
@@ -84,7 +84,7 @@ Type=oneshot
 Slice=harness.slice
 Nice=19
 IOSchedulingClass=idle
-ExecStart=$home/$name/build/dev/follow $name $port
+ExecStart=$home/$name/build/dev/follow $name
 EOF
     cat >"$units/harness-$name-follow.timer" <<EOF
 [Unit]
