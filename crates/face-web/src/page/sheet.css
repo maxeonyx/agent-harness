@@ -37,10 +37,10 @@
   .sheet figure { margin: 0 0 .9em; }
   /* An agent's SVG draws only inside its figure (sheet.js), even what is fixed. */
   .sheet figure.svg { contain: layout; overflow: clip; }
-  .sheet .picture img { display: block; max-width: 100%; max-height: 80vh; }
+  .sheet .picture img { display: block; height: auto; max-width: min(100%, 80vh * var(--shape, 1)); }
   .sheet .pictures { display: flex; flex-wrap: wrap; gap: 10px; }
-  .sheet .pictures a { flex: 1 1 120px; text-decoration: none; }
-  .sheet .pictures img { display: block; width: 100%; }
+  .sheet .pictures a { --row: calc(var(--shape, 1) * min(180px, 100% / 3)); flex: var(--shape, 1) 1 var(--row); max-width: calc(2 * var(--row)); text-decoration: none; }
+  .sheet .pictures img { display: block; width: 100%; height: auto; }
   .sheet .pictures .alt { display: block; padding-top: .3em; font: 14.5px/1.4 var(--sans); color: var(--muted); }
   /* A figure's node classes, in the theme's tones (base.js names them). */
   .sheet .diagram .node:is(.failed, .yours, .working, .f1, .f2, .f3, .f4) > :is(rect, circle, polygon, path) { stroke: var(--tone) !important; }

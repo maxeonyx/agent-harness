@@ -246,9 +246,11 @@ function figure(f) {
 // Pictures (body.rs `Image`), each filling the window when tapped
 // (closeup.js). One
 // spans the column. Two or more share rows at one height, each with its alt
-// under it, since there the alt tells them apart: once a picture's shape is
-// known it takes the row's width in proportion to it, so a phone beside a
-// desktop, or a set of thumbnails, fills each row evenly at any width.
+// under it, since there the alt tells them apart: each takes the row's width
+// in proportion to its shape, so a phone beside a desktop, or a set of
+// thumbnails, fills each row evenly at any width. The row says each one's
+// size (sheet.rs), so its room is there before it is, and the words below it
+// never move as it comes.
 function pictures(list) {
   const one = list.length === 1;
   const box = el("div", one ? "picture" : "pictures");
@@ -261,14 +263,11 @@ function pictures(list) {
     img.src = a.href;
     img.alt = i.alt;
     a.append(img);
-    if (!one) {
-      a.append(el("span", "alt", i.alt));
-      img.addEventListener("load", () => {
-        const shape = img.naturalWidth / img.naturalHeight, row = Math.min(180, box.clientWidth / 3);
-        a.style.flex = `${shape} 1 ${shape * row}px`;
-        a.style.maxWidth = `${shape * row * 2}px`;
-      }, { once: true });
+    if (i.size != null) {
+      [img.width, img.height] = i.size;
+      a.style.setProperty("--shape", i.size[0] / i.size[1]);
     }
+    if (!one) a.append(el("span", "alt", i.alt));
     box.append(a);
   }
   return box;
