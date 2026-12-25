@@ -30,7 +30,7 @@ drive settle "$chat" >/dev/null
 drive log "$chat" --full | tail -6
 
 echo "== the kid went on, and reaches it"
-until drive log "$chat" --full | grep "^harness: .*Your background call .kid"; do sleep 1; done
+until drive log "$chat" --full | grep "^harness: .*Your agent .kid"; do sleep 1; done
 drive settle "$chat" >/dev/null
 
 echo "== rejected again after he writes, it starts afresh; rejected then too, it waits, and answers him"

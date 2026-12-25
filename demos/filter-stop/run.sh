@@ -48,7 +48,7 @@ drive settle "$chat" >/dev/null
 drive log "$chat" --full | tail -14
 
 echo "== the kid and the timer went on, and reach it"
-landed() { drive log "$chat" --full | grep "^harness: .*Your background call \`$1\`"; }
+landed() { drive log "$chat" --full | grep "^harness: .*Your \(agent\|background call\) \`$1\`"; }
 until landed timer >/dev/null && landed kid >/dev/null; do sleep 1; done
 drive settle "$chat" >/dev/null
 landed kid
