@@ -1,5 +1,5 @@
 import { $, el, fail, lerp, nextFrame, panel, parse, phone, reduced, windowSize } from "./base.js";
-import { byId, centre, graph, look, positions, shown, trailOf, view } from "./map.js";
+import { byId, centre, graph, laid, look, positions, shown, trailOf, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNames, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
@@ -111,13 +111,18 @@ function bounds(ids) {
 }
 // The camera the map opens with: at its own size, the present row a third
 // of the way up from the bottom of the screen, and the most recently active
-// chat in the middle. While it follows the map, it keeps to that chat.
+// chat in the middle, or as near it as leaves no side empty while there is
+// more on the other. While it follows the map, it keeps to that chat.
+const MARGIN = 40;
 let focus = null;
 export function framing() {
   const big = [...graph.nodes.values()].filter((n) => n.big && positions.has(n.id));
   if (!big.some((n) => n.id === focus)) focus = latest(big);
   const p = focus && positions.get(focus);
-  if (p) return { k: 1, x: windowSize.w / 2 - centre(p).x, y: Math.round(windowSize.h * 2 / 3) };
+  if (p) {
+    const x = windowSize.w / 2 - centre(p).x, right = windowSize.w - MARGIN - Math.max(p.x + p.w, ...[...laid.values()].map((l) => l.x1 + l.dx));
+    return { k: 1, x: MARGIN > right ? Math.min(MARGIN, Math.max(right, x)) : (MARGIN + right) / 2, y: Math.round(windowSize.h * 2 / 3) };
+  }
   const b = bounds(null);
   return b && { k: 1, x: windowSize.w / 2 - (b.x0 + b.x1) / 2, y: windowSize.h / 2 - (b.y0 + b.y1) / 2 };
 }
