@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# A spare copy of a long-lived brain's records on another disk, made each
+# night, so they outlive this machine's.
+#
+#   dev/spare NAME DIR           make one now
+#   dev/spare NAME DIR install   make one each night, by the user timer
+#                                harness-NAME-spare.timer
+#   dev/spare NAME DIR --night   what the timer runs
+#
+# DIR/NAME.sqlite.zst is ~/.local/share/agent-harness/NAME/brain.sqlite as
+# it was at one moment (dev/snapshot), compressed. The last one stays until
+# the new one is whole: SQLite has checked it, and it has been read back
+# from DIR. One much smaller than the last is refused, since a brain that
+# lost its records and began again would replace the only copy of them. So is
+# one that would leave DIR's disk under 10 GB. The login is a database of its
+# own and is never copied. 8 GB takes about 3 minutes, and that much of this
+# disk meanwhile.
+#
+# DIR/Restore NAME.txt says how to come back from it.
+#
+# --night makes none from 06:00 on, when the timer catches up on a night the
+# machine was off. Whatever it did, once the newest copy is over two nights
+# old the harness's engineer is told (dev/tell).
+#
+# The timer runs the build's own dev/spare, so it stays main's.
+# Its runs: journalctl --user -u harness-NAME-spare
+# Stop it with: systemctl --user disable --now harness-NAME-spare.timer
+set -euo pipefail
+usage() { sed -n '4,8p' "$0" | cut -c3- >&2; exit 2; }
+[[ $# -ge 2 && $# -le 3 ]] || usage
+name=$1 dir=$2 how=${3:-}
+here=$(dirname "$(readlink -f "$0")")
+data=~/.local/share/agent-harness/$name
+unit=harness-$name
+units=~/.config/systemd/user
+copy=$dir/$name.sqlite.zst
+new=$copy.new
+raw=$data/spare.sqlite
+
+die() { echo "dev/spare: $*" >&2; exit 1; }
+size() { stat -c %s "$1" 2>/dev/null || echo 0; }
+
+spare() {
+    trap 'rm -f "$raw" "$raw-journal" "$new"' EXIT
+    rm -f "$raw" "$raw-journal"
+    mkdir -p "$dir"
+    local last checked
+    last=$(size "$copy")
+    "$here/snapshot" "$name" "$raw"
+    checked=$(sqlite3 "file:$raw?mode=ro" 'PRAGMA quick_check')
+    [[ $checked == ok ]] || die "the copy is damaged: ${checked:0:300}"
+    (($(df --output=avail -B1 "$dir" | tail -1) > last + 10 ** 10)) || die "$dir's disk is nearly full"
+    zstd -q -3 -T1 --check -f "$raw" -o "$new"
+    zstd -q -t "$new"
+    (($(size "$new") * 2 >= last)) || die "the copy is under half the size of the last, which stays: $(size "$new") bytes, was $last. If that is right, delete $copy"
+    mv -f "$new" "$copy"
+    restore >"$dir/Restore $name.txt"
+    echo "copied $(size "$raw") bytes as $(size "$copy") to $copy"
+}
+
+restore() {
+    cat <<EOF
+$name.sqlite.zst is every chat and page of the harness's brain \`$name\`, as of $(date '+%a %-d %b %Y %H:%M %Z').
+Beside this Linux machine's own copy, it is the only one. It is private.
+
+To come back from it, in Linux, with nothing in $data
+(move what is there aside):
+
+  mkdir -p $data
+  zstd -d "$copy" -o $data/brain.sqlite
+  git clone --recursive https://github.com/maxeonyx/agent-harness && cd agent-harness
+
+then start it as it ran (dev/serve NAME PORT, and the flags after --roles and --login):
+
+  $(sed -n 's/^ExecStart=//p' "$units/$unit.service" 2>/dev/null || true)
+
+and sign in to Claude on its page: the login is not in the copy.
+Its first start reads every record: about a minute.
+EOF
+}
+
+install() {
+    mkdir -p "$units"
+    [[ -x $data/build/dev/spare ]] || die "the build $name runs has no dev/spare: relaunch it onto main first"
+    cat >"$units/$unit-spare.service" <<EOF
+[Unit]
+Description=Copy the records of the brain $name to another disk (dev/spare)
+
+[Service]
+Type=oneshot
+Slice=harness.slice
+Nice=19
+IOSchedulingClass=idle
+# The installer's, so the timer finds the same sqlite3 and zstd.
+Environment=PATH=$PATH
+ExecStart="$data/build/dev/spare" "$name" "$dir" --night
+EOF
+    cat >"$units/$unit-spare.timer" <<EOF
+[Unit]
+Description=Copy the records of the brain $name to another disk nightly
+
+[Timer]
+OnCalendar=*-*-* 02:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$unit-spare.timer"
+    systemctl --user list-timers "$unit-spare.timer" --no-pager
+}
+
+case $how in
+"") spare ;;
+install) install ;;
+--night)
+    # A process of its own, so its failure ends it and not the word of it.
+    made=0
+    (($(date +%-H) >= 6)) || "$0" "$name" "$dir" || made=$?
+    # Two nights, and the hours one may start late.
+    if (($(date +%s) - $(stat -c %Y "$copy" 2>/dev/null || echo 0) > 54 * 3600)); then
+        printf '%s\t%s\n' "no spare copy" "the newest spare copy of its records, $copy, is over two nights old or missing: journalctl --user -u $unit-spare" |
+            "$here/tell" "$name" dev/spare
+    fi
+    exit "$made"
+    ;;
+*) usage ;;
+esac
