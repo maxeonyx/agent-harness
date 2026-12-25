@@ -964,12 +964,10 @@ pub(crate) fn mandated(
     }
 }
 
-/// The brief and Max's quoted words a fresh agent or a resume starts with,
-/// if its spawner gave any: a resume has quotes of its own, and no brief.
+/// The brief and Max's quoted words an agent starts with, if its spawner gave
+/// any.
 pub fn briefing(state: &State, values: Values, local: Local, task: &Task) -> Option<Vec<String>> {
-    if !matches!(task.origin, Origin::Fresh { .. } | Origin::Resume { .. })
-        || (task.mandate.brief.is_none() && task.mandate.quotes.is_empty())
-    {
+    if task.mandate.brief.is_none() && task.mandate.quotes.is_empty() {
         return None;
     }
     let said = task
@@ -1000,7 +998,7 @@ const ASKED: usize = 2000;
 pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<String> {
     let record = state.call(call).expect("a carried call is known");
     let outcome = record.outcome().expect("a carried call is settled");
-    let (content, error) = outcome_content(values, outcome);
+    let (content, error) = outcome_content(values, &record.call.tool, outcome);
     let blocks = content
         .as_array()
         .into_iter()
@@ -1137,7 +1135,7 @@ fn result(state: &State, values: Values, task: &Task, call: CallId) -> String {
         unreachable!("a round's result answers a tool use")
     };
     let outcome = record.outcome().expect("a pending result is settled");
-    let (mut content, error) = outcome_content(values, outcome);
+    let (mut content, error) = outcome_content(values, &record.call.tool, outcome);
     if crate::meta::compacts(&record.call.tool)
         && matches!(outcome, Outcome::Completed(_))
         && !crate::meta::asks_how(&record.call.tool, &values(record.call.input))
@@ -1304,8 +1302,8 @@ Its result comes to you as a message when it settles.{all}",
     )
 }
 
-/// A tool result's content, and whether it is an error.
-fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
+/// A `tool`'s result as content, and whether it is an error.
+fn outcome_content(values: Values, tool: &str, outcome: &Outcome) -> (Value, bool) {
     let blocks = |id: ValueId| serde_json::from_slice::<Value>(&values(id)).unwrap_or(json!([]));
     let said = |s: &str| json!([{ "type": "text", "text": s }]);
     match outcome {
@@ -1330,7 +1328,10 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
         }
         Outcome::Interrupted { partial } => {
             let mut content = partial.as_ref().map_or(json!([]), |o| blocks(o.model));
-            if let Value::Array(items) = &mut content {
+            // A stopped agent's report says how it left things.
+            if let Value::Array(items) = &mut content
+                && tool != meta::SPAWN
+            {
                 items.push(json!({ "type": "text", "text": "[interrupted; it may have had partial effects]" }));
             }
             (content, true)
@@ -1358,7 +1359,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
     let Some(outcome) = record.outcome() else {
         return vec![text("[harness] A call you made has settled.")];
     };
-    let (content, _) = outcome_content(values, outcome);
+    let (content, _) = outcome_content(values, &record.call.tool, outcome);
     if record.abandoned && ![meta::WAKE, meta::SPAWN].contains(&record.call.tool.as_str()) {
         return vec![text(&stopped(state, values, call, outcome))];
     }
@@ -1385,6 +1386,12 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
     }
     let tool = open::named(&record.call, values);
     let what = match record.call.caller {
+        _ if let Some(agent) = meta::agent(state, call)
+            && record.late.is_none() =>
+        {
+            let name = meta::background_name(state, call);
+            format!("Your agent {name} {}", meta::ended(agent))
+        }
         Caller::Max { .. } => format!("Max ran `{tool}` here"),
         Caller::Background { ref name, .. } => format!(
             "Your background call `{name}` (`{tool}`, `{}`) has settled",
@@ -1393,7 +1400,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
         Caller::Agent { .. } if record.backgrounded.is_some() && record.late.is_none() => format!(
             "Your `{tool}` call (`{}`), which moved to the background{}, has settled",
             call.label(),
-            if state.held(call) || record.call.tool == meta::SPAWN {
+            if state.held(call) {
                 ""
             } else if limit::reached(state, call).is_some() {
                 " at its time limit"
@@ -1442,7 +1449,9 @@ fn stopped(state: &State, values: Values, call: CallId, outcome: &Outcome) -> St
             );
         }
         _ => (
-            serde_json::to_vec(&outcome_content(values, outcome).0).ok(),
+            (state.call(call))
+                .map(|r| outcome_content(values, &r.call.tool, outcome).0)
+                .and_then(|content| serde_json::to_vec(&content).ok()),
             "has ended".to_owned(),
         ),
     };
@@ -1630,16 +1639,36 @@ fn elsewhere(state: &State, values: Values, task: &Task, call: CallId) -> String
     .to_string()
 }
 
+/// The names of the agents started with `task`: the others in its scope, and
+/// those of the other spawns of its response, but for any that was refused.
+fn beside(state: &State, values: Values, task: &Task) -> Vec<String> {
+    let mut names: Vec<String> = (state.members(task.scope))
+        .filter(|t| t.id != task.id)
+        .map(|t| t.name.clone())
+        .collect();
+    let Some(by) = task.by.map(|c| state.agent_call(c)) else {
+        return names;
+    };
+    let round = (state.origin(by).and_then(|r| state.response(r)).into_iter())
+        .flat_map(|r| &r.calls)
+        .filter_map(|c| Some((*c, state.call(*c)?)));
+    for (id, record) in round {
+        let refused = matches!(record.outcome(), Some(Outcome::Failed(_)))
+            && state.members(Scope::Spawn(id)).next().is_none();
+        if id != by && record.call.tool == meta::SPAWN && !refused {
+            names.extend(meta::names(&values(record.call.input)));
+        }
+    }
+    names
+}
+
 /// A spawned task's mandate, as user text: its place in the work, its part,
-/// whose its siblings' parts are, and when to stop; `given` is its date.
+/// whose the parts of those started with it are, and when to stop; `given` is
+/// its date.
 fn mandate(state: &State, values: Values, given: &str, task: &Task, carried: bool) -> String {
     let owner = state.owner(task.id).and_then(|o| state.task(o));
     let owner_name = owner.map_or("your owner", |o| o.name.as_str());
-    let siblings: Vec<_> = state
-        .members(task.scope)
-        .filter(|t| t.id != task.id)
-        .map(|t| t.name.as_str())
-        .collect();
+    let siblings = beside(state, values, task);
     let part = said(values, task.mandate.text);
     let mut said_ = match task.origin {
         Origin::Fork { .. } if carried => format!(
@@ -1670,7 +1699,7 @@ fn mandate(state: &State, values: Values, given: &str, task: &Task, carried: boo
     if !siblings.is_empty() {
         said_.push_str(&format!(
             "\n\nThe other parts ({}) are being done by other agents at the same time. They are not yours: \
-             do not do them or start them again. `{owner_name}` combines the results after every part has returned.",
+             do not do them or start them again.",
             siblings.join(", ")
         ));
     }

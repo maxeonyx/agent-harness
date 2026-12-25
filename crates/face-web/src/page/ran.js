@@ -106,7 +106,7 @@ export function ranList(s, r, t) {
     const c = await read(s, `/call/${id}`);
     if (!c || logState !== s || !row.isConnected || !row.classList.contains("expanded")) return;
     const { row: full } = toolRow(d, { id, name: c.tool, input: c.input ?? {}, agents: c.agents }, t);
-    if (c.how !== "running") result(d, { tool_use_id: id, content: c.content ?? "", is_error: c.how === "failed" }, c.how === "stopped");
+    if (c.how !== "running") result(d, { tool_use_id: id, content: c.content ?? "", is_error: c.how === "failed" }, { by: "call", stopped: c.how === "stopped" });
     keep(() => { row.replaceWith(full); full.open(true); });
   }
   return list;

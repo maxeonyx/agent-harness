@@ -35,6 +35,6 @@ echo
 echo "== the orchestrator opens another chat, then stops it"
 drive say "$opener" $'tool spawn {"chat":{"name":"spare","role":"designer","mandate":"say Hi."}}\ntool stop {"call":"spare"}\nsay Stopped spare.'
 drive settle "$opener" >/dev/null
-until drive log "$opener" | grep -q "spare.*has settled"; do sleep 0.2; done
+until drive log "$opener" | grep -q "spare.*was stopped"; do sleep 0.2; done
 drive log "$opener" | sed -n '/Stopped spare/,$p'
 drive task spare | jq -c '{name, mode, outcome: .outcome.kind}'

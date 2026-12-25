@@ -760,7 +760,7 @@ function entry(s, into, e, t, before, only) {
       if (run && who.by !== "label" && (run.by !== who.by || (run.by === "max" && run.at !== who.at))) run = null;
       if (b.type === "tool_result") {
         if (only === "words") return;
-        result(s, b, who.stopped, e, who.whole);
+        result(s, b, who, e);
         const r = who.run && s.rows.get(b.tool_use_id);
         if (r) tell(theLog(), r, who.run);
         return;
@@ -811,7 +811,7 @@ function entry(s, into, e, t, before, only) {
         into.append(card);
       } else if (who.by === "brief" || who.by === "mandate") {
         if (!run) {
-          run = { by: who.by, el: mandateCard(who.by === "brief" ? "The brief its spawn shares" : `From ${byId[t.owner]?.name || "its owner"}`) };
+          run = { by: who.by, el: mandateCard(who.by === "brief" ? "Given with its mandate" : `From ${byId[t.owner]?.name || "its owner"}`) };
           into.append(run.el);
         }
         $(".body", run.el).append(markdown(text));
@@ -1338,12 +1338,18 @@ function chip(m) {
   hoverable(a, m.id);
   return a;
 }
-// A scope's result, each agent's part under its name (harness-program's
-// `meta::result`): `## name` alone in a text block, for a name the call
-// gave, then what it said.
-function parts(content, names) {
+// A spawn's result, by the name `input` gave each agent it started
+// (harness-program's `meta::result`): all of it, for the one agent of a call
+// that has `settled` and was not told only that its agent started; or, for a
+// call that listed several, each one's part, after `## name` alone in a text
+// block.
+function parts(content, input, settled) {
   if (!Array.isArray(content)) return null;
-  const out = new Map();
+  const names = new Set(memberNames(input)), out = new Map();
+  if (one(input)) {
+    if (!settled || input.background || input.for_max) return null;
+    return out.set(input.name, content.map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n\n"));
+  }
   let name = null;
   for (const b of content.map((x) => x.type === "text" ? x.text : `[${x.type}]`)) {
     const head = /^## ([^\n]+)$/.exec(b);
@@ -1422,9 +1428,11 @@ export function ended(row, how) {
   row.classList.replace("live", "watched");
 }
 // A tool use's result, from entry `e`, shown in its row: again, if a move
-// back drew it anew, or Max asked for all of it. `whole` is the value that
-// holds all it returned, if this is a cut of it.
-export function result(s, b, stopped, e, whole) {
+// back drew it anew, or Max asked for all of it. Of `who` it is by, `stopped`
+// says it was stopped on request, and `whole` is the value that holds all it
+// returned, if this is a cut of it.
+export function result(s, b, who, e) {
+  const { stopped, whole } = who;
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   // A result drawn again (a move back, Show all) replaces the one before.
@@ -1446,7 +1454,7 @@ export function result(s, b, stopped, e, whole) {
   }
   // A spawn's result is its agents' parts, each in its agent's line, drawn
   // again with what this result holds.
-  const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, new Set(memberNames(r.inner))) : null;
+  const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, r.inner, who.by === "call") : null;
   if (byAgent) { r.results = byAgent; r.entry = e; r.v++; r.res = null; fillMembers(s, b.tool_use_id); }
   else {
     r.res = () => {
@@ -1487,9 +1495,13 @@ function openWhole(value, bytes) {
   open.href = `/value/${value}`; open.target = "_blank"; open.rel = "noopener";
   return open;
 }
-// The names of the members a spawn's input starts: its forks, resumes and
-// fresh agents by role, or, in a record from before, its one list of tasks.
+// Whether a spawn's input starts one agent, rather than listing them.
+const one = (input) => "as" in input || !["fork", "resume", "start", "chat", "tasks"].some((k) => k in input);
+// The names of the agents a spawn's input starts: its one, or, in a call that
+// listed them, its forks, resumes and fresh agents by role, or its one list of
+// tasks.
 function memberNames(input) {
+  if (one(input)) return [input.name];
   const { brief: _brief, quotes: _quotes, ...roles } = input.start || {};
   return [...(input.tasks || []), ...(input.fork || []), ...(input.chat ? [input.chat] : []), ...Object.values(roles).flat()].map((x) => x.name)
     .concat((input.resume || []).map((x) => x.agent));

@@ -1363,7 +1363,7 @@ impl Brain {
                 return self.fail_call(id, &format!("Not started: {why}."));
             }
             (Caller::Program { .. }, _) => {
-                let said = "A program has no `background` or `chat`: start the call, and await it when you need it.";
+                let said = "A program starts nothing in the `background`, and no chat for Max: start the call, and await it when you need it.";
                 return self.fail_call(id, said);
             }
         }
@@ -1884,8 +1884,10 @@ waited on nothing: answer, then {}",
                 batch.facts.push(Fact::Call(made, CallEvent::Dispatched));
             }
             if let Some(input) = spawns {
-                let facing = state.faces_max(parent.id);
-                self.members(made, &parent, &input, facing, &mut batch)?;
+                // A fork of a chat holds the chat's tools, but Max is not
+                // talking to it.
+                let chats = parent.mode == Mode::UserFacing;
+                self.members(made, &parent, &input, chats, &mut batch)?;
             }
             let label = made.label();
             let finish = match parent.closes() {
@@ -1981,25 +1983,24 @@ you as a message when it settles. {finish}"
         let state = self.state();
         let at = self.decider.next();
         let brief = spawn.brief.map(Bytes::from);
-        let quotes = spawn
-            .quotes
-            .iter()
-            .map(|label| meta::quoted(state, parent, label))
-            .collect::<Result<Vec<_>, String>>()?;
+        if meta::starts_one(input)
+            && let Some(why) =
+                (spawn.members.first()).and_then(|member| meta::taken(state, parent, &member.name))
+        {
+            return Err(why);
+        }
         for mut member in spawn.members {
-            // A resume's own quotes.
-            let mut own = Vec::new();
+            let quotes = (member.quotes.iter())
+                .map(|label| meta::quoted(state, parent, label))
+                .collect::<Result<Vec<_>, String>>()?;
             let origin = match member.how {
                 How::Fork => Origin::Fork { from: parent.id },
-                How::Resume { agent, ref quotes } => {
+                How::Resume { agent } => {
                     let own_agents =
                         (state.tasks()).filter(|t| state.owner(t.id) == Some(parent.id));
                     let from = Task::named(own_agents, &agent)
                         .pop()
                         .ok_or(format!("you started no agent named `{agent}`"))?;
-                    own = (quotes.iter())
-                        .map(|label| meta::quoted(state, parent, label))
-                        .collect::<Result<Vec<_>, String>>()?;
                     member.name.clone_from(&from.name);
                     Origin::Resume { from: from.id }
                 }
@@ -2052,7 +2053,7 @@ you as a message when it settles. {finish}"
                 mandate: Mandate {
                     text: text.id(),
                     brief: brief.as_ref().filter(|_| fresh).map(Bytes::id),
-                    quotes: if fresh { quotes.clone() } else { own },
+                    quotes,
                 },
             };
             batch.values.push(text);
@@ -2105,11 +2106,14 @@ you as a message when it settles. {finish}"
 
     /// Every member of a spawn's scope is done: settle it with their results,
     /// in the order they were created, which is the order the spawn named
-    /// them.
+    /// them. A spawn that starts one agent settles as that one ended, except
+    /// for a program, which is told that beside what it said.
     fn settle_scope(&mut self, id: CallId) -> Acted {
         let mut observes = Vec::new();
         let input = self.state().call(id).expect("a spawn to settle").call.input;
-        let mut names = meta::names(&self.value(input)).into_iter();
+        let input = self.value(input);
+        let one = meta::starts_one(&input);
+        let mut names = meta::names(&input).into_iter();
         let results: Vec<(String, Vec<String>)> = self
             .state()
             .members(Scope::Spawn(id))
@@ -2184,10 +2188,20 @@ you as a message when it settles. {finish}"
                 (name, said)
             })
             .collect();
-        let model = meta::result(&results);
+        let model = meta::result(&results, one);
+        let ended = (self.state().members(Scope::Spawn(id)).next()).and_then(Task::outcome);
+        let (failed, stopped) = (
+            one && matches!(ended, Some(TaskOutcome::Failed { .. })),
+            one && matches!(ended, Some(TaskOutcome::Abandoned { .. })),
+        );
         let program = (self.state().call(id))
             .is_some_and(|c| matches!(c.call.caller, Caller::Program { .. }));
         let value = program.then(|| {
+            if one {
+                let said = run::text(&model.0);
+                let told = serde_json::json!({ "ok": !failed && !stopped, "result": said });
+                return Bytes::from(told.to_string());
+            }
             let members = self.state().members(Scope::Spawn(id)).zip(&results);
             let value = members.map(|(t, (name, said))| {
                 let outcome = match t.outcome() {
@@ -2209,12 +2223,17 @@ you as a message when it settles. {finish}"
             value: value.as_ref().map(Bytes::id),
             observes,
         };
+        let outcome = match (failed, stopped) {
+            _ if program => Outcome::Completed(output),
+            (true, _) => Outcome::Failed(output),
+            (_, true) => Outcome::Interrupted {
+                partial: Some(output),
+            },
+            _ => Outcome::Completed(output),
+        };
         self.append(Batch {
             values: [Some(model), value].into_iter().flatten().collect(),
-            facts: vec![Fact::Call(
-                id,
-                CallEvent::Settled(Outcome::Completed(output)),
-            )],
+            facts: vec![Fact::Call(id, CallEvent::Settled(outcome))],
         })
     }
 

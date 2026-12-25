@@ -52,7 +52,13 @@ pub fn compacts(tool: &str) -> bool {
     [COMPACT_AND_CONTINUE, COMPACT_AND_REPORT].contains(&tool)
 }
 
-/// The member of a `spawn` that is a chat for Max.
+/// How a `spawn` starts its agent: [`FORK`], [`RESUME`], or fresh in a role.
+const AS: &str = "as";
+const FORK: &str = "fork";
+const RESUME: &str = "resume";
+/// The option of a `spawn` whose agent is a chat for Max.
+const FOR_MAX: &str = "for_max";
+/// The same in a `spawn` that lists its agents ([`one`]).
 const CHAT: &str = "chat";
 pub const STOP: &str = "stop";
 pub const PASS: &str = "pass";
@@ -829,14 +835,40 @@ pub struct Started {
 impl Started {
     /// Whether it opens a chat for Max.
     pub fn chats(&self) -> bool {
-        self.tool == SPAWN && !self.input[CHAT].is_null()
+        self.tool == SPAWN && (!self.input[CHAT].is_null() || asks(&self.input[FOR_MAX]))
+    }
+}
+
+/// Whether a `spawn` with this input starts one agent, as its definition
+/// says, rather than listing those it starts under `fork`, `resume` and
+/// `start`, or giving a `chat`, as it did for contexts that still run.
+fn one(input: &serde_json::Map<String, Value>) -> bool {
+    input.contains_key(AS)
+        || ![FORK, RESUME, "start", CHAT, "tasks"]
+            .iter()
+            .any(|k| input.contains_key(*k))
+}
+
+/// Whether a `spawn` with this input settles as its one agent ended, with
+/// what it said, rather than with each agent's part under its name.
+pub fn starts_one(input: &[u8]) -> bool {
+    serde_json::from_slice(input).is_ok_and(|input| one(&input))
+}
+
+/// Whether a yes or no option says yes. Agents have long given `background` a
+/// name, which is a yes.
+fn asks(option: &Value) -> bool {
+    match option {
+        Value::Bool(yes) => *yes,
+        Value::String(said) => !["", "false"].contains(&said.trim()),
+        _ => false,
     }
 }
 
 /// The background work an agent's call to `tool` asks for, if it does: with
-/// the [`BACKGROUND`] option, or with a `chat`, which is only ever that and
-/// is named after itself. A context built before the option asks with the
-/// tools `background` and `open_chat`.
+/// the [`BACKGROUND`] option, or as a chat for Max, which is only ever that. A
+/// `spawn` that starts one agent goes by that one's name. A context built
+/// before the option asks with the tools `background` and `open_chat`.
 pub fn started(tool: &str, input: &[u8]) -> Result<Option<Started>, String> {
     let Ok(Value::Object(mut input)) = serde_json::from_slice(input) else {
         return Ok(None);
@@ -856,7 +888,15 @@ pub fn started(tool: &str, input: &[u8]) -> Result<Option<Started>, String> {
         input = serde_json::Map::from_iter([(CHAT.to_owned(), Value::Object(input))]);
     }
     let tool = if tool == OPEN_CHAT { SPAWN } else { tool };
-    let name = match input.shift_remove(BACKGROUND) {
+    let background = input.shift_remove(BACKGROUND);
+    let name = match background {
+        option if tool == SPAWN && one(&input) => {
+            let asked = [option.as_ref(), input.get(FOR_MAX)];
+            if !asked.into_iter().flatten().any(asks) {
+                return Ok(None);
+            }
+            string(&input.clone().into(), "name")?.unwrap_or_default()
+        }
         Some(Value::String(name)) => name,
         Some(Value::Null) | None if tool == SPAWN && input.contains_key(CHAT) => {
             string(&input[CHAT], "name")?.unwrap_or_default()
@@ -913,6 +953,19 @@ fn not_running(state: &State, owner: &Task, name: &str) -> String {
             "{what}. Yours that run: {}.",
             landed_names(state, &owner.background)
         ),
+    }
+}
+
+/// Why `owner` can start no agent called `name` now, if one that runs goes by
+/// that already, or other background work of its does.
+pub fn taken(state: &State, owner: &Task, name: &str) -> Option<String> {
+    let running = |t: &Task| t.name == name && !t.is_done() && state.owner(t.id) == Some(owner.id);
+    let work = named(state, owner, name);
+    match state.tasks().any(running) || work.is_some_and(|c| agent(state, c).is_some()) {
+        true => Some(format!(
+            "`{name}` is running already: `message` it, or give a new agent another name"
+        )),
+        false => work.map(|_| format!("you already have background work named `{name}` running")),
     }
 }
 
@@ -1107,8 +1160,13 @@ pub fn program_waited(state: &State, values: Values, owner: &Task, input: &[u8])
         .filter_map(|(name, call)| {
             let outcome = &state.call(call)?.settled.as_ref()?.outcome;
             let ok = matches!(outcome, CallOutcome::Completed(_));
-            let result =
-                crate::run::settled(outcome, values).unwrap_or_else(|(said, _)| said.into());
+            let result = match outcome {
+                // A stopped agent's report, or what a command had printed.
+                CallOutcome::Interrupted { partial: Some(o) } => {
+                    crate::run::text(&values(o.model)).into()
+                }
+                _ => crate::run::settled(outcome, values).unwrap_or_else(|(said, _)| said.into()),
+            };
             Some((name, json!({ "ok": ok, "result": result })))
         });
     Value::Object(given.collect())
@@ -1249,7 +1307,7 @@ fn delivered(state: &State, to: &Task) -> String {
 }
 
 /// How the finished `task` ended.
-fn ended(task: &Task) -> &'static str {
+pub(crate) fn ended(task: &Task) -> &'static str {
     match task.outcome() {
         Some(Outcome::Failed { .. }) => "failed",
         Some(Outcome::Abandoned { .. }) => "was stopped",
@@ -1457,11 +1515,10 @@ needs, {then}",
 
 /// A spawn call's input.
 pub struct Spawn {
+    /// Those it starts: one, unless it lists them ([`one`]).
     pub members: Vec<Member>,
     /// What its `start` gives every fresh member.
     pub brief: Option<String>,
-    /// Labels of Max's words its `start` quotes to every fresh member.
-    pub quotes: Vec<String>,
     /// Its one member is a chat for Max.
     pub chat: bool,
 }
@@ -1470,6 +1527,8 @@ pub struct Member {
     pub name: String,
     pub mandate: String,
     pub how: How,
+    /// Labels of Max's words to quote to it.
+    pub quotes: Vec<String>,
     /// The effort its caller chose for it, over its role's or its source's.
     pub effort: Option<Effort>,
 }
@@ -1479,8 +1538,6 @@ pub enum How {
     Resume {
         /// The name of the finished agent it continues.
         agent: String,
-        /// Labels of Max's words to quote to it.
-        quotes: Vec<String>,
     },
     Fresh {
         role: String,
@@ -1493,15 +1550,24 @@ pub enum How {
 /// The keys of `start` that are not roles.
 const SHARED: [&str; 2] = ["brief", "quotes"];
 
+/// Why an agent that Max does not talk with opens no chat for him.
+const NOT_FACING: &str = "only an agent that Max talks with can open a chat for him, and only by calling `spawn` \
+itself: start this one without that, or tell the agent that started you";
+
 /// A spawn call's input. A key that means nothing to it is said back rather
-/// than dropped, as `chat` is unless its caller can open one, which `chats`
-/// says.
+/// than dropped. Its agent is a chat for Max only if its caller `chats`.
 pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let object = value.as_object().ok_or("the input must be an object")?;
+    if one(object) {
+        return single(&value, chats);
+    }
+    if object.contains_key(CHAT) && !chats {
+        return Err(NOT_FACING.into());
+    }
     if let Some(key) = object
         .keys()
-        .find(|k| !["fork", "resume", "start"].contains(&k.as_str()) && !(chats && *k == CHAT))
+        .find(|k| ![FORK, RESUME, "start", CHAT].contains(&k.as_str()))
     {
         return Err(format!(
             "`{key}` means nothing to `{SPAWN}`, which takes `fork`, `resume` and `start`: {}",
@@ -1521,6 +1587,7 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
             name,
             mandate,
             how: How::Fork,
+            quotes: Vec::new(),
             effort: effort(item)?,
         });
     }
@@ -1535,18 +1602,16 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
         members.push(Member {
             name: agent.clone(),
             mandate,
-            how: How::Resume {
-                agent,
-                quotes: labels(item)?,
-            },
+            how: How::Resume { agent },
+            quotes: labels(item)?,
             effort: effort(item)?,
         });
     }
     let start = &value["start"];
-    let (brief, quotes) = match start {
-        Value::Null => (None, Vec::new()),
+    let brief = match start {
+        Value::Null => None,
         Value::Object(roles) => {
-            let fresh = members.len();
+            let (fresh, quotes) = (members.len(), labels(start)?);
             for (role, list) in roles.iter().filter(|(k, _)| !SHARED.contains(&k.as_str())) {
                 if !list.is_array() {
                     return Err(format!(
@@ -1565,6 +1630,7 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
                             role: role.clone(),
                             dir: string(item, "dir")?,
                         },
+                        quotes: quotes.clone(),
                         effort: effort(item)?,
                     });
                 }
@@ -1574,7 +1640,7 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
                     "`start` starts no one: list the agents to start under their role".into(),
                 );
             }
-            (string(start, "brief")?, labels(start)?)
+            string(start, "brief")?
         }
         _ => return Err("`start` must be an object, keyed by role".into()),
     };
@@ -1586,8 +1652,61 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
     Ok(Spawn {
         members,
         brief,
-        quotes,
         chat: false,
+    })
+}
+
+/// The one agent `value` starts, [`AS`] it says.
+fn single(value: &Value, chats: bool) -> Result<Spawn, String> {
+    let [name, mandate, kind] = fields(
+        value,
+        &format!("`{SPAWN}`"),
+        ["name", "mandate", AS],
+        &["quotes", "dir", "effort", BACKGROUND, FOR_MAX],
+        |_| "tell the agent anything else in its `mandate`",
+    )?;
+    if name.trim().is_empty() {
+        return Err("`name` must be what the agent goes by".into());
+    }
+    let dir = string(value, "dir")?;
+    let chat = asks(&value[FOR_MAX]);
+    let how = match kind.as_str() {
+        FORK if dir.is_some() => {
+            return Err(
+                "a fork works in your directory: leave out `dir`, or start a fresh agent there, with a role in `as`"
+                    .into(),
+            );
+        }
+        RESUME if dir.is_some() => {
+            return Err(
+                "a resumed agent works where it did: leave out `dir`, or start a fresh agent there, with a role in `as`"
+                    .into(),
+            );
+        }
+        FORK | RESUME if chat => {
+            return Err(format!(
+                "a chat for Max is a fresh agent: give a role in `as`, or leave out `{FOR_MAX}`"
+            ));
+        }
+        FORK => How::Fork,
+        RESUME => How::Resume {
+            agent: name.clone(),
+        },
+        _ => How::Fresh { role: kind, dir },
+    };
+    if chat && !chats {
+        return Err(NOT_FACING.into());
+    }
+    Ok(Spawn {
+        members: vec![Member {
+            name,
+            mandate,
+            how,
+            quotes: labels(value)?,
+            effort: effort(value)?,
+        }],
+        brief: None,
+        chat,
     })
 }
 
@@ -1607,12 +1726,12 @@ fn opened(chat: &Value) -> Result<Spawn, String> {
             role,
             dir: string(chat, "dir")?,
         },
+        quotes: labels(chat)?,
         effort: effort(chat)?,
     };
     Ok(Spawn {
         members: vec![member],
         brief: None,
-        quotes: labels(chat)?,
         chat: true,
     })
 }
@@ -1651,7 +1770,7 @@ pub(crate) fn fields<const N: usize>(
     }
     let mut out = Vec::new();
     for key in required {
-        out.push(string(item, key)?.ok_or(format!("{what} needs a `{key}`"))?);
+        out.push(string(item, key)?.ok_or(format!("{what} needs `{key}`"))?);
     }
     Ok(out.try_into().expect("one per key"))
 }
@@ -1703,15 +1822,19 @@ pub(crate) fn string(value: &Value, key: &str) -> Result<Option<String>, String>
 }
 
 /// The names a spawn's input gives its members, in the order it creates
-/// them, for its result and for the neutral answer a fork sees: read from
-/// any input it was given, as the call was made, in today's shape or the
-/// one list of `tasks` that records from before it hold.
+/// them, for its result, for the neutral answer a fork sees and for what
+/// agents started together are told of each other: read from any input it was
+/// given, as the call was made, in today's shape, in lists by kind, or in the
+/// one list of `tasks` that records from before them hold.
 pub fn names(input: &[u8]) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<Value>(input) else {
         return Vec::new();
     };
     let field = |key: &'static str| move |t: &Value| t[key].as_str().map(str::to_owned);
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    if value.as_object().is_some_and(one) {
+        return field("name")(&value).into_iter().collect();
+    }
     let mut names: Vec<String> = (list(&value["tasks"]).iter())
         .chain(&list(&value["fork"]))
         .filter_map(field("name"))
@@ -1727,13 +1850,16 @@ pub fn names(input: &[u8]) -> Vec<String> {
     names
 }
 
-/// A scope's result: each member's outcome under the name its spawn gave
-/// it, as a tool result's content.
-pub fn result(members: &[(String, Vec<String>)]) -> Bytes {
+/// A scope's result, as a tool result's content: what each member's outcome
+/// says, under the name its spawn gave it, but for the agent of a spawn that
+/// starts `one`, which comes first and needs none.
+pub fn result(members: &[(String, Vec<String>)], one: bool) -> Bytes {
     let body: Vec<String> = members
         .iter()
-        .flat_map(|(name, said)| {
-            std::iter::once(text(&format!("## {name}"))).chain(said.iter().cloned())
+        .enumerate()
+        .flat_map(|(n, (name, said))| {
+            let head = (n > 0 || !one).then(|| text(&format!("## {name}")));
+            head.into_iter().chain(said.iter().cloned())
         })
         .collect();
     blocks(&body)
@@ -1754,10 +1880,10 @@ pub fn background_call(
     if name.trim().is_empty() {
         return Err("background work needs a name".into());
     }
-    if named(state, parent, &name).is_some() {
-        return Err(format!(
-            "you already have background work named `{name}` running"
-        ));
+    if named(state, parent, &name).is_some()
+        && let Some(why) = taken(state, parent, &name)
+    {
+        return Err(why);
     }
     let context = parent.context().ok_or("you have no context")?;
     let input = Bytes::from(input.to_string());
