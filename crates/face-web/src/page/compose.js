@@ -140,9 +140,11 @@ async function save(session) {
 function saveNow(session) {
   if (saving.has(session)) { clearTimeout(saving.get(session).timer); save(session); }
 }
-// Forget what this tab changed once the brain holds it: then the draft's
-// row is the truth, whichever device changed it last.
+// Forget what this tab changed once the brain holds it, and this tab the
+// rows that say so: then the draft's row is the truth, whichever device
+// changed it last.
 export function settleLocal() {
+  if (!tab.current) return;
   for (const [id, c] of local) if (c.n && c.saved === c.v && tab.status(c.n) !== "pending") local.delete(id);
   for (const [id, n] of gone) if (tab.status(n) !== "pending") { gone.delete(id); leaving.delete(id); }
   if (box) renderSaved(box.dataset.key);

@@ -150,7 +150,7 @@ export const UPLINK = 30;
 class Replica {
   constructor(id, handle, onView, link) {
     this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.writes = []; this.unwritten = false; this.flushing = Promise.resolve(); this.keeping = null; this.keptOnce = false;
-    this.frames = []; this.stated = 0; this.asked = null; this.brought = false; this.out = 0; this.heardOut = 0; this.asking = 0; this.unread = 0; this.unreadAt = 0;
+    this.frames = []; this.stated = 0; this.asked = null; this.brought = false; this.out = 0; this.heardOut = 0; this.asking = 0; this.unread = 0; this.unreadAt = 0; this.current = false;
   }
   // `rows`: the rows this device kept (kept.js `keptRows`), which the tab
   // holds and says it holds as it links. Rows the wasm cannot read are not
@@ -375,6 +375,7 @@ class Replica {
   // its way, or a picture he attached, would start over on a new link. A
   // hidden page runs no timers, so it waits on nothing: the brain pings it.
   state() {
+    if (document.hidden) this.current = false;
     if (this.ws?.readyState !== WebSocket.OPEN || !this.focusing) return;
     const main = this === tab, visible = main && !document.hidden;
     const focus = main
@@ -409,8 +410,11 @@ class Replica {
     const wiring = await fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).catch(() => null);
     this.link.unstored(wiring?.storing_for >= 4 && !this.settled());
   }
+  // `current`: the rows it holds are the brain's now. A page he can't see is
+  // sent few of them, and none shows what its own records did until he can.
   answer() {
     this.asked = null;
+    this.current = !document.hidden || !this.focusing;
     clearTimeout(this.behind); clearTimeout(this.lost);
     this.link.behind?.(false);
   }
