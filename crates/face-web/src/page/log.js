@@ -1700,8 +1700,8 @@ function drawCuts(s, t) {
 // Interrupt while his words wait unread. A tap is on the blob or nothing,
 // on either side of the line, and acts on the ball whose region it is in
 // (`blobs.js`'s `at`): on the centre it goes to the bottom, on the
-// microphone it starts or stops dictation and goes to the bottom, and on a
-// control it writes it (`actionsOf`). A mouse over a ball swells it and
+// microphone it starts or stops dictation, his view left where he reads,
+// and on a control it writes it (`actionsOf`). A mouse over a ball swells it and
 // names its action (`keys` makes each a button too).
 const blobSession = session(), dock = $(".pane > .dock", panel), pane = dock.parentElement;
 // The dock is 192 px square (`card.css`).
@@ -1709,7 +1709,7 @@ let blobs, blobBox = null, blobTask = null, actions = [];
 function actionsOf(t) {
   const out = [{ ball: "centre", label: "Scroll to the bottom", run: toBottom }];
   if (readOnly(t)) return out;
-  if (can.dictation) out.push({ ball: "max", get label() { return micOn ? "Stop dictating" : "Dictate"; }, run: () => { toBottom(); dictate(); } });
+  if (can.dictation) out.push({ ball: "max", get label() { return micOn ? "Stop dictating" : "Dictate"; }, run: () => dictate() });
   for (const c of controlsOf(t)) out.push({ ball: c.ball, label: c.label, run: async () => { const why = await act(c.facts); if (why) say(`${c.label}: ${why}`, true); } });
   return out;
 }

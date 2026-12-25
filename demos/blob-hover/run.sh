@@ -10,8 +10,8 @@
 #   bottom", on the microphone "Dictate"; a click on the centre scrolls to
 #   the bottom;
 # - phone (412x915): a tap on the microphone just below the line, on the
-#   entry box's side, starts dictation and goes to the bottom, with no
-#   hover first.
+#   entry box's side, starts dictation with no hover first, and leaves
+#   his view where he reads.
 # Shots in demos/blob-hover/shots.ignore. Fails, saying where, if a check
 # does. Free (scripted model), about 2 min. The brain stays up, so you can
 # hover it yourself: the link it prints, then the chat's link.
@@ -74,7 +74,7 @@ out=$(drive page --size 412x915@2.625 open "$chat" sleep 1000 eval "$up" sleep 8
   shot "$PWD/$shots/phone-dictating.png" eval "$said" eval "$left" \
   | grep -v 'GL Driver' | grep '^"' | jq -r .)
 check "on the phone, after a tap 6 px below the microphone's middle, it dictates:" "$(sed -n 1p <<<"$out")" yes
-check "and px left below the view:" "$(sed -n 2p <<<"$out")" 0
+check "and px left below the view:" "$(sed -n 2p <<<"$out")" 567
 echo "shots: $shots"
 echo "the chat: #$chat"
 [ "$fails" = 0 ] || { echo "$fails checks failed"; exit 1; }
