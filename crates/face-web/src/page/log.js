@@ -1,5 +1,5 @@
 import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, nextFrame, panel, parse, proseHtml, reduced, scrollEl, SLICE } from "./base.js";
-import { act, can } from "./tab.js";
+import { act, can, tab } from "./tab.js";
 import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, trailOf, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
 import { flight, left } from "./camera.js";
@@ -503,16 +503,18 @@ export async function renderLog(t) {
   if (logState !== s || s.seen !== seen) return;
   stick(() => drawTail(s, t));
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t)();
-  const fresh = renderSheet(t);
-  const drawn = s.head || !t.head;
-  if (s.at && s.head) s.landing = land(s, t, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
-  // A page opens at its top once its chat is drawn above it; a version
-  // that comes while the chat is open leaves Max where he is.
-  else if (fresh && drawn) {
-    if (!s.shown) { s.follow = false; toSheet(false); }
-    sheetSeen(t);
+  const end = atEnd, fresh = renderSheet(t), drawn = s.head || !t.head;
+  if (s.at && s.head) {
+    s.shown = true;
+    s.landing = land(s, t, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
+  } else if (drawn) {
+    // Its page can come after its log, on a link still opening: it opens at
+    // its top then too, if he is still at the chat's end. A version that comes
+    // while the chat is open leaves him where he is.
+    if (fresh && !s.shown && end) { toSheet(false); atEnd = endShown(); }
+    if (fresh) sheetSeen(t);
+    s.shown ||= tab.answered && tab.asked === null;
   }
-  if (drawn) s.shown = true;
   if (!s.at) cover(s);
 }
 // Opened at an entry of the log, or at background work of its (`#TASK@CALL`:
@@ -563,6 +565,7 @@ export function centre(what) {
 function passing(scroll) {
   scrollEl.style.scrollSnapType = "none";
   scroll();
+  atEnd = endShown();
   requestAnimationFrame(() => { scrollEl.style.scrollSnapType = ""; });
 }
 const chunkOf = (id) => $(`:scope > .chunk[data-entry="${id}"]`, logEl);

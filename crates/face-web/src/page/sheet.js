@@ -49,12 +49,17 @@ export function renderSheet(t) {
   // A row is replaced only when its value is, so the same page is the same object.
   const { task, page } = sheetEl;
   if (task !== t.id || page !== p) {
-    if (task !== t.id) sheetEl.replaceChildren();
+    if (task !== t.id) clearSheet();
     sheetEl.task = t.id; sheetEl.page = p;
     const list = p.body?.blocks ?? [];
-    growing = null;
-    try { if (sheetEl.childElementCount > 0 || landed.has(shown(t)) || history.state?.look) change(list); else begin(list); }
+    // Still being drawn, it goes on from as far as it had come.
+    if (growing) growing.all = keyed(list);
+    try {
+      if (sheetEl.childElementCount > 0 || landed.has(shown(t)) || history.state?.look) change(list.slice(0, growing?.n));
+      else begin(list);
+    }
     catch (e) {
+      growing = null;
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
     }
@@ -85,7 +90,7 @@ function begin(list) {
 function more() {
   for (let letters = 0; growing.n < growing.all.length && letters <= SLICE; growing.n++) letters += growing.all[growing.n][0].length;
   reconcile(sheetEl, growing.all.slice(0, growing.n));
-  if (growing.n === growing.all.length) growing = null;
+  if (growing.n >= growing.all.length) growing = null;
 }
 // All of it now, for what needs its end or its pictures.
 function rest() { while (growing) more(); }
