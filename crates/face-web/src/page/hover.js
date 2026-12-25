@@ -4,6 +4,7 @@ import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
 import { actionButton, actionsKey, actionsOf, callActionsOf } from "./actions.js";
 import { go } from "./card.js";
+import { UNSENT, unsent } from "./compose.js";
 import { drawing, waker } from "./clock.js";
 
 // ─── The preview: the words the map does not show, and what Max can do ────
@@ -107,6 +108,7 @@ function drawTip() {
     const fc = t.fold;
     const doing = !fc && t.waiting?.kind === "calls" && !waitsOnKids(t) ? purpose(textOf(inputOf(t.waiting.calls[0].id))) : "";
     lines.push(el("b", null, t.name), el("div", "now", fc ? cardStatus(fc) : trouble(t) || [look(t).text, doing].filter(Boolean).join(": ")));
+    if (unsent(t.id)) lines.push(el("div", null, UNSENT));
     // What it is, each fact a word or two of its own; where it works, as a path.
     const place = t.workdir;
     const mode = t.mode === "user-facing" ? "chat" : t.mode === "standing" ? "standing" : null;

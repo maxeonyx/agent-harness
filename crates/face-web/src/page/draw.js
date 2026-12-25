@@ -7,7 +7,7 @@ import { DASH, DASH_GAP, filled, lengths, LIFE, LINE, path } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderCorner } from "./chrome.js";
 import { go, goesBackTo, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
-import { renderOthers, syncCompose } from "./compose.js";
+import { renderOthers, syncCompose, UNSENT, unsent } from "./compose.js";
 import { drawing, past, waker } from "./clock.js";
 import { staged } from "./health.js";
 import { finding, found } from "./newchat.js";
@@ -152,8 +152,10 @@ function dressEl(id, a) {
     set(a.style, "width", `${positions.get(id).w}px`);
     set($(".name", a), "textContent", shortName(t));
   } else {
-    set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
+    const draft = kind !== "work" && unsent(n.t.id);
+    set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${draft ? " unsent" : ""}${faded}`);
     set($(".name", a), "textContent", n.label);
+    set(a, "ariaDescription", draft ? UNSENT : null);
   }
   if (n?.fold) set(a, "ariaLabel", foldName(n));
 }

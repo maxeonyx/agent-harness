@@ -73,6 +73,14 @@ function contentOf(id) {
   parsed.set(id, { raw, c });
   return c;
 }
+// Whether a session holds words of Max's he has not sent: typed, staged, or
+// held when it could not take them. An empty draft is none. The map marks its
+// name with a pencil, and says UNSENT where it says more of it.
+export const UNSENT = "You have words here you haven't sent";
+export const unsent = (session) => rowsOf(session).some((d) => {
+  const c = !leaving.has(d.id) && contentOf(d.id);
+  return c && (c.staged.length > 0 || c.text.trim() !== "");
+});
 // A staged list as text, once per list: what the box shows is compared by it.
 const texts = new WeakMap();
 const asText = (staged) => texts.get(staged) ?? texts.set(staged, JSON.stringify(staged)).get(staged);
