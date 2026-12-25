@@ -456,6 +456,7 @@ function projectsOf(tasks) {
   // A line into a leg a fold holds ends at the fold.
   const folded = new Map(tasks.flatMap((s) => (s.fold?.ends ?? []).map((k) => [k, s.leg])));
   if (folded.size) for (const n of nodes.values()) n.deps = n.deps.map((d) => folded.get(d) ?? d);
+  behind(tasks, get, nodes, lifeOf);
   // A planned join under each live task with work out: members and calls
   // whose results are still due to it.
   const members = new Map(), holds = new Map();
@@ -465,8 +466,8 @@ function projectsOf(tasks) {
   }
   for (const s of tasks) {
     if (s.done || !s.leg) continue;
-    const out = (members.get(s.id) || []).filter((m) => m.due && m.leg).map((m) => m.leg);
-    for (const w of holds.get(s.id) || []) if (w.due) out.push(`w:${w.call}`);
+    const out = (members.get(s.id) || []).filter((m) => m.due && nodes.has(m.leg)).map((m) => m.leg);
+    for (const w of holds.get(s.id) || []) if (w.due && nodes.has(`w:${w.call}`)) out.push(`w:${w.call}`);
     if (out.length) nodes.set(`p:${s.id}`, { id: `p:${s.id}`, kind: "planned", task: s.id, life: lifeOf(s), line: "ink", deps: [s.leg, ...out] });
   }
   // Big: each live task's own node. A task's own node, big or not, takes
@@ -521,7 +522,7 @@ function projectsOf(tasks) {
     n.id = rename.get(n.id) ?? n.id;
     n.deps = n.deps.map((d) => rename.get(d) ?? d);
     if (n.big) n.pips = get(n.task).legs.filter((l) => l.began === "carry" && nodes.get(l.key)?.carry).length;
-    n.label = n.big ? shortName(get(n.task), get) : n.fold ? foldLabel(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "Background" : "";
+    n.label = n.big ? shortName(get(n.task), get) : n.past ? (n.past.n ? `${n.past.n.toLocaleString("en-NZ")} finished` : "") : n.fold ? foldLabel(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "Background" : "";
     out.set(n.id, new Node(n));
   }
   // Projects: the connected pieces.
@@ -545,6 +546,59 @@ function projectsOf(tasks) {
     return new Project({ rootId: root.id, ids: ts.map((s) => s.id), nodes: c.nodes, live, name: shortName(root, get),
       last: Math.max(0, ...ts.map((s) => s.ended ?? 0)), size: ts.reduce((k, s) => k + (s.fold?.tasks ?? 1), 0), folded: c.nodes.every((n) => n.fold) });
   });
+}
+
+// What is behind each live chat is one mark, `past:<id>`: its finished
+// agents, their calls and its own earlier legs, named by how many finished.
+// So the map shows what goes on now, and its size is what is live. A click
+// opens the last DAY of what a mark holds, below it (`openPast`).
+const DAY = 86_400_000;
+const opened = new Map(); // a live task -> since when its past is shown
+export function openPast(id) {
+  const p = graph.nodes.get(`past:${id}`)?.past;
+  if (p) { opened.set(id, p.last - DAY); regraph(new Set(families.get(id).ids)); }
+}
+export function closePasts() {
+  const ids = [...opened.keys()].filter((id) => families.has(id));
+  opened.clear();
+  if (ids.length) regraph(new Set(ids.flatMap((id) => families.get(id).ids)));
+}
+function behind(tasks, get, nodes, lifeOf) {
+  const live = tasks.filter((s) => !s.done);
+  if (!live.length) return;
+  // A chat Max went on with as another is behind that one; what no live
+  // task started, behind the family's first.
+  const next = new Map(tasks.filter((s) => chained(s, get)).map((s) => [s.from, s]));
+  const homes = new Map();
+  const homeOf = (s, n = 0) => {
+    if (!s.done || n > 50) return s.done ? live[0] : s;
+    if (!homes.has(s.id)) { const up = next.get(s.id) ?? get(parentOf(s, get)); homes.set(s.id, up ? homeOf(up, n + 1) : live[0]); }
+    return homes.get(s.id);
+  };
+  const into = new Map(), marks = new Map();
+  for (const n of nodes.values()) {
+    const s = get(n.task), home = homeOf(s);
+    // When it ended: its task, or its leg, or when its call was made.
+    const at = [s.done && s.ended, n.time?.[1], n.work?.at, n.at, s.created.at].find((t) => typeof t === "number");
+    if (n.kind === "chip" ? n.running : n.id === s.leg && !s.done) continue;
+    if (n.kind === "ring" && nodes.get(n.life)?.running) continue;
+    if (at >= (opened.get(home.id) ?? Infinity)) continue;
+    const id = `past:${home.id}`, m = marks.get(id) ?? marks.set(id, { home, n: 0, first: Infinity, last: 0 }).get(id);
+    into.set(n.id, id);
+    if (s.done && n.id === s.leg) m.n += s.fold?.tasks ?? 1;
+    m.first = Math.min(m.first, typeof n.at === "number" ? n.at : at);
+    m.last = Math.max(m.last, at);
+  }
+  for (const id of into.keys()) nodes.delete(id);
+  // A mark with nothing finished in it shows only when another's line needs it.
+  const needed = new Set([...nodes.values()].flatMap((n) => n.deps.map((d) => into.get(d)).filter((m) => m && marks.get(m).home.id !== n.task)));
+  const markOf = (id) => { const m = marks.get(id); return m && (m.n || needed.has(id)) ? id : null; };
+  const above = (home) => { for (let p = get(parentOf(home, get)); p; p = get(parentOf(p, get))) { const h = homeOf(p); if (h !== home) return markOf(`past:${h.id}`); } return null; };
+  for (const n of nodes.values()) n.deps = [...new Set(n.deps.map((d) => { const m = into.get(d); return m ? markOf(m) ?? above(marks.get(m).home) : d; }).filter(Boolean))];
+  for (const [id, m] of marks) {
+    if (!markOf(id)) continue;
+    nodes.set(id, { id, kind: "leg", task: m.home.id, life: lifeOf(m.home), line: "ink", fold: { tasks: m.n, new: false }, past: m, at: m.first, time: [m.first, m.last], deps: [above(m.home)].filter(Boolean) });
+  }
 }
 // A fold's name: its root's, how many tasks it folds when that is more,
 // and `new` while Max hasn't seen it.

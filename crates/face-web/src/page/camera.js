@@ -1,5 +1,5 @@
 import { $, el, fail, lerp, nextFrame, panel, parse, phone, reduced, windowSize } from "./base.js";
-import { byId, centre, graph, laid, look, positions, shown, trailOf, view } from "./map.js";
+import { byId, centre, closePasts, graph, laid, look, positions, shown, trailOf, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNames, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
@@ -185,7 +185,7 @@ export function cardAsLeft(id, r) {
 // The map from camera `c`, following nothing.
 export function lookFrom(c) { framed = false; cam = c; applyCamera(); }
 export function fit(fly = true, keep = false) {
-  if (!keep) focus = null;
+  if (!keep) { focus = null; closePasts(); refresh(); }
   if (openId) { if (saved) saved.framed = true; closeNode(); return; }
   const c = framing();
   if (!c) return;

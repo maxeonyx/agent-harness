@@ -1,5 +1,5 @@
 import { $, el, set, svgEl, windowSize } from "./base.js";
-import { BIG, byId, centre, glyph, graph, isDone, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
+import { BIG, byId, centre, glyph, graph, isDone, laid, layout, look, openPast, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, lookFrom, mapAsLeft, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
 import { layer, MARK, session, STATES } from "./blobs.js";
 import { ICON, ROLE } from "./icons.js";
@@ -119,7 +119,7 @@ function newNode(id, kind) {
     a.addEventListener("click", () => { if (!drag?.moved) openAt(graph.nodes.get(id)); });
   } else {
     a.href = `#${id}`;
-    a.addEventListener("click", (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); if (!drag?.moved) go(id); });
+    a.addEventListener("click", (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); if (drag?.moved) return; const past = graph.nodes.get(id)?.past; if (past) { openPast(past.home.id); refresh(); } else go(id); });
   }
   hoverable(a, id);
   dressEl(id, a);
@@ -159,12 +159,12 @@ function dressEl(id, a) {
 }
 // What a fold says to a screen reader: what it holds, and whether Max has
 // seen it.
-const foldName = (n) => `${shortName(n.t)}: ${n.fold.tasks} finished ${n.fold.tasks === 1 ? "task" : "tasks"}, folded${n.fold.new ? ", not yet seen" : ""}`;
+const foldName = (n) => n.past ? `${shortName(n.t)}: ${n.past.n} finished. Show the last day of them` : `${shortName(n.t)}: ${n.fold.tasks} finished ${n.fold.tasks === 1 ? "task" : "tasks"}, folded${n.fold.new ? ", not yet seen" : ""}`;
 // Which element a node has: a card, a big node's, a fold's (its name), a
 // running chip's (`work`: card.css styles `.chip`), or none.
 function elOf(id) {
   const p = positions.get(id), n = graph.nodes.get(id);
-  return p?.card ? "card" : n?.big ? "big" : n?.fold ? "fold" : n?.kind === "chip" && n.running ? "work" : null;
+  return p?.card ? "card" : n?.big ? "big" : n?.fold ? "folds" : n?.kind === "chip" && n.running ? "work" : null;
 }
 
 // Every node where it is shown now, or only those in `ids`, which moved: the

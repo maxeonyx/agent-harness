@@ -50,9 +50,9 @@
   .node.work.yours .g { left: -7px; top: -7px; width: 14px; height: 14px; box-sizing: border-box; padding: 2px; border: 1.4px solid var(--yours); border-radius: 3.2px; background: var(--paper); color: var(--yours); }
   /* Finished work folded into its root's dot: its name, in ink and saying
      `new` while Max hasn't seen it. */
-  .node.fold .hit { left: -8px; top: -8px; width: 16px; height: 16px; }
-  .node.fold .name { left: 7px; font: 12px/18px var(--sans); color: var(--muted); }
-  .node.fold.new .name { color: var(--ink); }
+  .node.folds .hit { left: -8px; top: -8px; width: 16px; height: 16px; }
+  .node.folds .name { left: 7px; font: 12px/18px var(--sans); color: var(--muted); }
+  .node.folds.new .name { color: var(--ink); }
   .node.archived.new { padding-right: calc(1.7em + 26px); } /* NEW_ROOM, map.js */
   .node.archived.new::after { content: "new"; position: absolute; right: .6em; top: 50%; transform: translateY(-50%); font: 500 11px var(--sans); color: var(--ink); }
   .node.unmatched { opacity: .12 !important; }
