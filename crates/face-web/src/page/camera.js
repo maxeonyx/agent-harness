@@ -149,7 +149,7 @@ function latest(big) {
 // what is on its way, where it is going.
 const came = performance.getEntriesByType("navigation")[0];
 export const left = came?.type === "navigate" && !document.wasDiscarded ? null : parse(sessionStorage.getItem("place"));
-const keepPlace = () => { if (near !== null) sessionStorage.setItem("place", JSON.stringify({ map: mapPlace(), card: cardPlace(), log: logPlace() })); };
+const keepPlace = () => { if (positions.size) sessionStorage.setItem("place", JSON.stringify({ map: mapPlace(), card: cardPlace(), log: logPlace() })); };
 addEventListener("pagehide", keepPlace);
 document.addEventListener("visibilitychange", () => { if (document.hidden) keepPlace(); });
 const fromMiddle = (c, p) => ({ k: c.k, x: c.x + p.x * c.k - windowSize.w / 2, y: c.y + p.y * c.k - windowSize.h / 2 });
@@ -165,28 +165,26 @@ function mapPlace() {
   return best;
 }
 const cardPlace = () => openId && cardShown && { id: openId, w: windowSize.w, h: windowSize.h, ...fromMiddle(flight?.to ?? cam, flight ? cardRect(seam) : cardShown) };
-// The first map as he left it; false if it was framed, or its node is gone.
+// The camera he had the map in; none if it was framed, or its node is gone.
 export function mapAsLeft() {
   const at = left?.map, p = at && positions.get(at.id);
-  if (!p) return false;
-  framed = false;
-  cam = toMiddle(at, centre(p));
-  return true;
+  return p ? toMiddle(at, centre(p)) : null;
 }
 // The camera he had card `id`, at `r`, in; none in a window of another size.
 export function cardAsLeft(id, r) {
   const at = left?.card;
   return at?.id === id && at.w === windowSize.w && at.h === windowSize.h ? toMiddle(at, r) : null;
 }
-// `unseen`: nothing drawn yet, as what is to draw it comes next.
-export function fit(fly = true, keep = false, unseen = false) {
+// The map from camera `c`, following nothing.
+export function lookFrom(c) { framed = false; cam = c; applyCamera(); }
+export function fit(fly = true, keep = false) {
   if (!keep) focus = null;
   if (openId) { if (saved) saved.framed = true; closeNode(); return; }
   const c = framing();
   if (!c) return;
   framed = true;
   if (fly) glide(c, { T: 420 });
-  else { cam = c; if (!unseen) applyCamera(); }
+  else { cam = c; applyCamera(); }
 }
 
 // Dragging the ground, the wheel and a pinch move the map. Over the open
@@ -343,10 +341,12 @@ function contentHeight(W) {
   panel.style.width = `${W}px`;
   return [...panel.children].reduce((h, c) => h + c.offsetHeight, panel.offsetHeight - panel.clientHeight);
 }
+// The place of card `id`; null for a node not on the map. With no map yet, a
+// place of its own, until the map comes in round it.
 export function seamFor(id) {
   let o;
   if (id === NEW) { const p = newPoint || (newPoint = centrePoint()); o = { x: p.x - 1, y: p.y - 14, w: 2, h: 2 }; }
-  else { const p = positions.get(id); if (!p) return null; o = { x: p.x, y: p.y, w: p.w, h: p.h }; }
+  else { const p = positions.get(id); if (!p && positions.size) return null; o = p ? { x: p.x, y: p.y, w: p.w, h: p.h } : { x: 0, y: 0, w: 2, h: 2 }; }
   const { W, H } = cardSize(id);
   return { id, o, W, H, sx: Math.max(0, (W - o.w) / 2) + SEAM, sy: Math.max(0, H - o.h) + SEAM };
 }

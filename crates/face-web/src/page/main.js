@@ -26,9 +26,10 @@ export async function viewArrived(arrived = performance.now()) {
   // Taking the rows and drawing the map from them are a task each: on an
   // open each is over 100 ms, which as one task holds back input and frames.
   await new Promise((ok) => setTimeout(ok));
+  // The chat before the map: he came for it, and the map is laid out after it.
+  if (!followed) { followed = true; if (!openId && hashed().task) route(); }
   await refresh();
   drawnAfter(arrived);
-  const { task } = hashed();
-  if (!openPending() && !openId && task && !followed) { followed = true; route(); }
+  openPending();
 }
 boot().catch((e) => { $("#link").className = "down"; $("#link").title = `this tab could not start: ${e}`; fail("starting this tab", e); });

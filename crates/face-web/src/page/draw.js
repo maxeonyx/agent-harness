@@ -1,12 +1,12 @@
 import { $, el, set, svgEl, windowSize } from "./base.js";
 import { BIG, byId, centre, glyph, graph, isDone, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
-import { cam, cardShown, drag, edgesLayer, fit, framed, glide, mapAsLeft, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
+import { cam, cardShown, drag, edgesLayer, fit, framed, glide, lookFrom, mapAsLeft, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
 import { layer, MARK, session, STATES } from "./blobs.js";
 import { ICON, ROLE } from "./icons.js";
 import { DASH, DASH_GAP, filled, lengths, LIFE, LINE, path } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderCorner } from "./chrome.js";
-import { go, goStaying, hashed, moving, NEW, openId, renderPanel, showable } from "./card.js";
+import { go, goesBackTo, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { drawing, past, waker } from "./clock.js";
 import { staged } from "./health.js";
@@ -672,9 +672,12 @@ export function refresh() {
       if (!changed) staged("dressing the map", dressNodes);
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
-        // The first map is drawn once, where the camera then is: with a chat
-        // to open, where its card takes it; or where he left it.
-        if (!shownBefore && framed && !openId && !mapAsLeft()) fit(false, true, showable(hashed().task));
+        // The first map is where he left it, or framed; under a chat already
+        // open, it comes in round the card, and that is where closing goes.
+        const left = shownBefore ? null : mapAsLeft();
+        if (left && openId) goesBackTo(left);
+        else if (left) lookFrom(left);
+        else if (!shownBefore && framed && !openId) fit(false, true);
         glide(null, { T: shownBefore ? 420 : 0 });
       }
       if (changed && shownBefore && framed && !openId) fit(true, true);

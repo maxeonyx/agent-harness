@@ -2,7 +2,7 @@ import { mount, unmount } from "svelte";
 import { $, el, fail, leafEl, logEl, nextFrame, panel, touch } from "./base.js";
 import { act, can, digest, focusMoved, tab } from "./tab.js";
 import { byId, parentOf, positions, view } from "./map.js";
-import { cam, camFor, cardAsLeft, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, heldFrom, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { cam, camFor, cardAsLeft, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, heldFrom, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
@@ -104,8 +104,9 @@ export function route() {
   moving = moving.then(() => n === asked && transition(to, at, keep)).catch((e) => { fail("opening a card", e); if (card && !card.there) drop(); })
     .finally(() => { if (n === asked) coming = false; });
 }
-// Whether a card has somewhere to open: its task is known and on the map.
-export const showable = (id) => !!view && (id === NEW || !!byId[id] && positions.has(id));
+// Whether a card has somewhere to open: its task is known, and on the map if
+// there is one yet.
+export const showable = (id) => !!view && (id === NEW || !!byId[id] && (positions.has(id) || !positions.size));
 // How a task id is written: core's event id, `{replica}.{n}.{i}`.
 const TASK = /^[0-9a-f]{16}\.\d+\.\d+$/;
 // The task this tab waits to show or shows, which its Focus names: a folded
@@ -229,9 +230,9 @@ function takeOff(to, entry, stays) {
   // new chat's is built first: it is as tall as what it holds.
   panel.hidden = false;
   const todo = clearPanel(to, entry, from === to && to !== NEW);
-  // A page opened on a chat's link shows it at once: there was no map yet for
+  // A page opened on a chat's link shows it at once: there is no map yet for
   // it to grow out of.
-  const atOnce = near === null;
+  const atOnce = !positions.size;
   card = { id: to, todo, release: () => {}, to: null, there: false, atOnce };
   if (to === NEW) while (todo.length) build(card);
   setSeam(seamFor(to));
@@ -249,8 +250,10 @@ function takeOff(to, entry, stays) {
   log.held = new Promise((r) => { card.release = () => { log.held = null; r(); }; });
   if (byId[to]) renderLog(byId[to]);
   card.to = (atOnce && cardAsLeft(to, r)) || camFor(r, at);
-  return fly(card.to, { T: atOnce ? 0 : OPENS, cardFrom: was ?? dotRect(to), cardTo: r });
+  return fly(card.to, { T: atOnce ? 0 : OPENS, cardFrom: was ?? dotRect(to) ?? r, cardTo: r });
 }
+// Closing the open card goes back to the map in camera `cam`.
+export function goesBackTo(cam) { saved = { cam, framed: false }; }
 // Open the node a route asked for before the view knew it, once it does.
 export function openPending() {
   if (!pendingOpen || !showable(pendingOpen.id)) return false;
