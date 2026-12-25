@@ -130,7 +130,7 @@ export function takeChange(change) {
     as_of: change.as_of,
     seq: Number(change.as_of.split(".")[1]),
     tasks: joined || !view ? Object.values(byId).sort(order) : touched("task") || touched("trail") ? view.tasks.map((t) => byId[t.id]) : view.tasks,
-    queue: rows.get("queue")?.Queue ?? [],
+    queue: (rows.get("queue")?.Queue ?? []).filter((q) => !(byId[q.task] && askOf(byId[q.task])?.on)),
     drafts: touched("draft") ? [...drafts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, d]) => d) : view.drafts,
     roles: rows.get("harness")?.Harness.roles ?? [],
     usage: rows.get("usage")?.Usage,
@@ -193,7 +193,7 @@ export function look(t) {
       const c = w.calls[0] || {};
       return { cls: "working tool" + stopping, text: `${c.tool || "Tools"}${pausing}` };
     }
-    case "max": return { cls: "needs" + stopping, text: "Your turn" + since };
+    case "max": return askOf(t)?.on ? { cls: "", text: `Waits for ${askOf(t).on}${since}` } : { cls: "needs" + stopping, text: "Your turn" + since };
     case "starting": return { cls: "starting", text: w.limbs.length ? `Making ${w.limbs.join(", ")}` : "Starting" };
     case "harness": return { cls: "working" + stopping, text: "In the harness" + since };
     case "held": { const h = heldBy(t); return { cls: "paused", text: h && h !== t ? `Paused with ${h.name}` : "Paused" }; }
@@ -235,6 +235,10 @@ export const shortName = (t, get = row) => { const o = get(parentOf(t, get)); re
 export const glyph = (t) => (t.role || t.name || "?").trim()[0].toUpperCase();
 // Tasks in the order they were created.
 export const order = (a, b) => a.created.seq - b.created.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// What a chat's agent said, as it ended its turn, that it waits for: `what`,
+// in a few words, and `on`, who has to do it when that is not Max. Until
+// they have, it is not his turn.
+export const askOf = (t) => (t.waiting?.kind === "max" && t.ask) || null;
 export const isDone = (t) => t.waiting?.kind === "done";
 // A resume Max made of one of his own chats: the same chat, continued.
 const chained = (t, get = row) => t.origin === "resume" && !t.owner && get(t.from) && !get(t.from).owner;
@@ -263,7 +267,7 @@ export function stateOf(t) {
   switch (w.kind) {
     case "model": return w.streaming ? "streaming" : "first";
     case "calls": return !waitsOnKids(t) ? "tools" : t.pause ? "paused" : "children";
-    case "max": case "stopped": return "max";
+    case "max": case "stopped": return askOf(t)?.on ? "theirs" : "max";
     case "done": return ended(t);
     case "starting": return "starting";
     case "held": return "paused";
@@ -316,7 +320,7 @@ const waitsOnWork = (t) => t.waiting?.kind === "listening" || waitsOnKids(t);
 function shaped(t) {
   const done = isDone(t);
   const s = t.fold ? { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: false,
-    legs: [], leg: `f:${t.id}`, work: [], done: true, outcome: t.outcome?.kind ?? null, ended: t.fold.last, waits: false, fold: t.fold } : { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due,
+    legs: [], leg: `f:${t.id}`, work: [], done: true, outcome: t.outcome?.kind ?? null, ended: t.fold.last, waits: false, fold: t.fold } : { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due, ask: askOf(t)?.what ?? null,
     ...trailOf(t.id), done, outcome: done ? t.outcome?.kind ?? null : null,
     ended: done ? t.waiting.since ?? null : null, waits: !done && waitsOnWork(t) };
   const key = JSON.stringify(s);
@@ -522,6 +526,7 @@ function projectsOf(tasks) {
     n.deps = n.deps.map((d) => rename.get(d) ?? d);
     if (n.big) n.pips = get(n.task).legs.filter((l) => l.began === "carry" && nodes.get(l.key)?.carry).length;
     n.label = n.big ? shortName(get(n.task), get) : n.fold ? foldLabel(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "Background" : "";
+    if (n.big && get(n.task).ask) n.ask = get(n.task).ask;
     out.set(n.id, new Node(n));
   }
   // Projects: the connected pieces.
@@ -592,9 +597,9 @@ export function remeasure(faces) {
 // and along the flow, and where lines meet it.
 function extent(n) {
   const r = n.big ? BIG_REACH.side : radius(n), l = n.label;
-  const lw = l ? measure(l, n.big ? LABEL_FONT : CHIP_FONT) + 7 : 0;
+  const lw = l ? Math.max(measure(l, n.big ? LABEL_FONT : CHIP_FONT), n.ask ? measure(n.ask, CHIP_FONT) : 0) + 7 : 0;
   return { r, big: !!n.big, lo: r + 3, hi: r + 3 + lw, along: n.big ? 2 * BIG_REACH.side - 6 : 2 * r + (l ? 4 : 0),
-    top: n.big ? BIG_REACH.top : r + 2, foot: n.big ? BIG_REACH.foot : r + 3,
+    top: n.big ? BIG_REACH.top : r + 2, foot: n.big ? BIG_REACH.foot + (n.ask ? 14 : 0) : r + 3,
     now: (!!n.big && (n.kind !== "planned" || !!n.solid)) || (n.kind === "chip" && n.running),
     planned: n.kind === "planned" && !n.solid };
 }

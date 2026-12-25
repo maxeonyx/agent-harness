@@ -129,6 +129,7 @@ export const STATES = {
   listening: { active: "tools", centre: .34, size: .32, pace: .15, col: [C.working, C.working, C.paper] },
   children:  { active: "tools", centre: .34, size: .32, pace: .15, col: [C.others, C.others, C.paper] },
   max:       { active: "max", centre: .3, still: true, col: [C.yours, C.yours, C.paper] },
+  theirs:    { active: null, centre: .42, still: true, col: [C.faint, C.faint, C.paper] },
   held:      { active: "model", centre: .32, size: .36, still: true, col: [tint(C.red, .12), C.red, C.red] },
   starting:  { active: null, centre: .4, pace: 1, col: [C.working, C.working, C.paper] },
   loading:   { active: null, centre: .4, bare: true, pace: 1.3, col: [C.faint, C.faint, C.paper] },
