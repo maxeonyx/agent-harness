@@ -1,4 +1,4 @@
-Nothing is compacted yet. Call this again with {carry} when you're ready. Your next self is as capable as you are and opens with only what you bring: your note, and the calls you make beside it, with their results. Your role, how your work began and the last that was said to you come by themselves. That last is everything since the start of the latest turn in which Max or the agent that started you wrote: if your turn ends before you compact and one of them writes again, only that comes, so call this again to see.
+Nothing is compacted yet. Call this again with {carry} when you're ready. Your next self is as capable as you are and opens with only what you bring: your note, and the calls you make beside it, with their results. Your role, how your work began and the last that was said to you come by themselves.
 
 Bring plenty. Compacting is for leaving behind what you don't need, not for going without something you do.
 

@@ -117,11 +117,14 @@ struct Since {
 /// notice is of the turn it came in. The round it compacts in ends no turn,
 /// even if it presented its page in it.
 ///
+/// Where it packs, what was said before its last package, and before a turn
+/// it has ended since, is left out: it could pick that then, and can now.
+///
 /// With `unpacked` (it never got to pick), also everything since its own last
 /// compaction, by it or a task it continues: a chat reopened since is one
 /// chat. Only what came after `onto`, which the new context keeps, and
 /// nothing said to a task it was forked from.
-fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> Since {
+fn since(state: &State, task: &Task, onto: Option<EntryId>, why: Why, unpacked: bool) -> Since {
     let mut found = Since {
         said: Vec::new(),
         packed: None,
@@ -150,9 +153,13 @@ fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> S
         }
         let mut spans = &[][..];
         if let Some(compacted) = compacted {
-            if unpacked && compacted.by.is_some() {
-                found.packed = compacted.by;
-                unpacked = false;
+            if compacted.by.is_some() {
+                if unpacked {
+                    found.packed = compacted.by;
+                    unpacked = false;
+                } else if why == Why::Packed && !this_turn {
+                    break;
+                }
             }
             next = Some(compacted.from);
         } else if let Some(request) = state.request(id) {
@@ -239,7 +246,7 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
         Why::Woke => false,
         Why::Packed => untold(state, values, task),
     };
-    let since = since(state, task, carry.onto, unpacked);
+    let since = since(state, task, carry.onto, carry.why, unpacked);
     // What it last packed is all it has of the work before, where the
     // harness compacts it with no warning.
     let last = (since.packed)
@@ -628,7 +635,7 @@ mandate that came with it. Pack only what came after that, your earlier notes in
         }
         facts.push(stays);
     }
-    let since = since(state, task, onto, false);
+    let since = since(state, task, onto, Why::Packed, false);
     facts.extend(his(state, values, local, task, onto, &since, context));
     facts.extend(owners(state, values, local, task, onto, &since));
     if let Some(running) = running(state, task) {

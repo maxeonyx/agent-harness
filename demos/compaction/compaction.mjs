@@ -10,7 +10,7 @@
 // between, and is refused. A third shows its page, and is woken first by a
 // background result and then by a script's notice, and compacts in each of
 // those turns: what Max last asked still comes, and the notice comes as the
-// script's.
+// script's. In the turn after, what he asked no longer comes.
 //
 // Free (scripted), about 30 s; it leaves the brain up: open the link to see
 // how the page draws it.
@@ -75,6 +75,9 @@ drive("act", "notice", woken, "dev/watch", `The deploy is healthy.\n${tool("comp
 const noticed = await heard("Packed after the notice.");
 check("a notice that began the turn comes as the script's, beside what Max last asked",
   asked(noticed) && noticed.some((b) => b.text.includes("`dev/watch`") && b.text.includes("not Max")) && noticed.some((b) => b.text.includes("The deploy is healthy.")));
+
+drive("act", "notice", woken, "dev/watch", `All quiet.\n${tool("compact_and_continue", { carry: "say Packed in a later turn." })}`);
+check("packed since, and a turn ended since, it doesn't come again", !(await heard("Packed in a later turn.")).some((b) => b.text.includes("Tell me when it's out")));
 
 console.log(`\nOpen http://localhost:${port()}/#${chat}`);
 end();
