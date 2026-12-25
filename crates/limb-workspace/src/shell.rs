@@ -70,15 +70,17 @@ pub fn unit(call: CallId) -> String {
 
 /// Every agent's slice, `harness-<task>.slice`, sits in `harness.slice`.
 /// Make what runs there yield to the brains and the tunnel the page comes
-/// through: a fifth of their CPU share, a tenth of their disk share where
-/// the host enforces it (`dev/host-io`), its memory reclaimed before theirs
-/// once it passes 60% of the machine's, and a quota of the machine's CPUs
-/// less one (at least one), so together they never take every CPU, whatever
-/// the weights say. On a VM, the host's share is kept by the VM's own CPU
-/// limit, which a quota here cannot see past. Agents' builds and copies
-/// had swapped the live brain out and stalled the disk for tens of
-/// seconds, dropping Max's page and dictation. The containers they start
-/// yield as much: podman puts those in `user.slice`, whatever started them.
+/// through: a fifth of their CPU share, a tenth of their disk share where the
+/// host enforces it (`dev/host-io`), at most 60% of its memory, and a quota of
+/// the machine's CPUs less one (at least one), so together they never take
+/// every CPU, whatever the weights say. At its memory limit what it holds is
+/// reclaimed, and once swap is full too the kernel kills its largest process.
+/// `MemoryHigh` never kills: one runaway command would hold every agent's at a
+/// crawl for as long as it ran. On a VM, the host's share is kept by the VM's
+/// own CPU limit, which a quota here cannot see past. Agents' builds and
+/// copies had swapped the live brain out and stalled the disk for tens of
+/// seconds, dropping Max's page and dictation. The containers they start yield
+/// as much: podman puts those in `user.slice`, whatever started them.
 /// For the user manager's lifetime, so each limb that starts sets it again.
 pub fn yield_to_the_harness() {
     if !scope::user_manager() {
@@ -89,7 +91,8 @@ pub fn yield_to_the_harness() {
     let quota = format!("CPUQuota={}%", (cpus - 1).max(1) * 100);
     for (slice, quota) in [("harness.slice", Some(&*quota)), ("user.slice", None)] {
         let mut set = vec!["set-property", "--runtime", slice];
-        set.extend(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%"]);
+        set.extend(["CPUWeight=20", "IOWeight=10"]);
+        set.extend(["MemoryHigh=infinity", "MemoryMax=60%"]);
         set.extend(quota);
         if let Err(e) = scope::systemctl(&set) {
             errln!("{slice} does not yield to the harness: systemctl: {e}");
