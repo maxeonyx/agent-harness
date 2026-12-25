@@ -86,7 +86,7 @@ await ev(`(() => {
     if (at?.isConnected && at.offsetHeight) steps.push([at.getBoundingClientRect().top - was, now - then]);
     then = now;
     at = null;
-    for (const c of document.querySelectorAll("#panel .log :is(.chunk, .chunk > *, .compaction > *)")) {
+    for (const c of document.querySelectorAll("#panel .log :is(.chunk, .chunk > *, .compaction > :not(.replaced))")) {
       if (c.dataset.entry) ids.add(c.dataset.entry);
       const r = c.getBoundingClientRect();
       if ((!at || at.contains(c)) && r.height && r.bottom > v.top) { at = c; was = r.top; }

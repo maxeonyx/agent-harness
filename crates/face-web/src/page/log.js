@@ -333,7 +333,7 @@ async function readInto(s, g) {
 // While he scrolls, all of it at once: each write of the scroll (`keep`) ends
 // a glide the browser is making.
 let scrolling = false;
-scrollEl.addEventListener("scroll", () => { scrolling = true; }, { passive: true });
+scrollEl.addEventListener("scroll", () => { scrolling = true; atEnd = endShown(); }, { passive: true });
 scrollEl.addEventListener("scrollend", () => { scrolling = false; });
 function slice(g) {
   const got = g.read;
@@ -1016,7 +1016,8 @@ function drawPast(d, into, entries, i, t, only) {
 // A change that leaves what Max sees where it was. At the log's end that is
 // the end, unless he is on his way to an entry (`land`); above it, the block at
 // the top of the view (the innermost, where a context a compaction replaced is
-// drawn inside one) is read before the change and put back in the same frame,
+// drawn inside one; and never all of such a context, which can grow under its
+// own top, above his words) is read before the change and put back in the same frame,
 // so whatever the change adds or takes away above it, the text under his eyes
 // does not move. Past them all it is the chat's page. The browser rounds a
 // scroll to a whole pixel, so a block still within one of where the last change
@@ -1024,13 +1025,10 @@ function drawPast(d, into, entries, i, t, only) {
 // would creep otherwise.
 let kept = { at: null, y: 0 };
 export function keep(change) {
-  const at = atTop(".chunk, .chunk > *, .compaction > *").at ?? leafEl;
+  const at = atTop(".chunk, .chunk > *, .compaction > :not(.replaced)").at ?? leafEl;
   let y = at.getBoundingClientRect().top;
   if (kept.at === at && Math.abs(kept.y - y) < 1) y = kept.y;
   kept = { at, y };
-  // Where a scroll the browser has drawn but not yet told of left him: he may
-  // have just gone up from the end.
-  sighted(endSight.takeRecords());
   change();
   const s = logState;
   if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
@@ -1816,13 +1814,13 @@ function mandateCard(title) {
 // outgrowing the view is taken to its end here; nor does it keep the end
 // when the view shrinks from below (a phone's keyboard opening, the entry
 // box growing), so that is done here too, as the browser says it resized,
-// before it says whether the end is still in view.
+// before it says whether the end is still in view. That word comes after a
+// frame's callbacks, and a slice drawn in one must not take him back to an end
+// he has just left, so a scroll asks for itself, before them.
 let atEnd = true, tall = 0;
 // The same, asked of the layout: for a change the browser has yet to see.
 const endShown = () => scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop < 1;
-const sighted = (seen) => { if (seen.length) atEnd = seen.at(-1).isIntersecting; };
-const endSight = new IntersectionObserver(sighted, { root: scrollEl });
-endSight.observe($(".anchor", panel));
+new IntersectionObserver((seen) => { atEnd = seen.at(-1).isIntersecting; }, { root: scrollEl }).observe($(".anchor", panel));
 new ResizeObserver(([e]) => {
   if (atEnd && e.contentRect.height < tall) scrollEl.scrollTop = scrollEl.scrollHeight;
   tall = e.contentRect.height;
