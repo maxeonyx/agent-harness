@@ -15,7 +15,7 @@ dir=$PWD/.drive.ignore/stuck/dir
 mkdir -p "$dir"
 
 echo "== rejected with an agent running, it waits for Max"
-kid=$(jq -nc '{background: "kid", fork: [{name: "kid", mandate: "tool bash {\"command\": \"sleep 45\", \"summary\": \"work\"}\nsay The kid finished."}], summary: "start a kid"}')
+kid=$(jq -nc '{name: "kid", as: "fork", background: true, mandate: "tool bash {\"command\": \"sleep 45\", \"summary\": \"work\"}\nsay The kid finished.", summary: "start a kid"}')
 chat=$(drive chat chat "$dir" "tool spawn $kid
 error 400 messages.2: a made-up fault")
 drive settle "$chat" >/dev/null
@@ -45,7 +45,7 @@ drive settle "$chat" >/dev/null
 drive log "$chat" --full | tail -14
 
 echo "== an agent whose request is rejected ends, and says why"
-fork=$(jq -nc '{fork: [{name: "rejected", mandate: "error 400 messages.0: a made-up fault"}], summary: "start one"}')
+fork=$(jq -nc '{name: "rejected", as: "fork", mandate: "error 400 messages.0: a made-up fault", summary: "start one"}')
 drive say "$chat" "tool spawn $fork
 say It came back."
 drive settle "$chat" >/dev/null

@@ -19,7 +19,7 @@ read='tool bash {"command": "cat paper", "summary": "read the paper"}'
 
 echo "== a chat with an agent and a timer running is stopped once, as it asks for two calls"
 timer=$(jq -nc '{background: "timer", program: "await wait({ after: \"40s\" }); return \"The timer rang.\"", summary: "a timer"}')
-kid=$(jq -nc '{background: "kid", fork: [{name: "kid", mandate: "tool bash {\"command\": \"sleep 30\", \"summary\": \"work\"}\nsay The kid finished."}], summary: "start a kid"}')
+kid=$(jq -nc '{name: "kid", as: "fork", background: true, mandate: "tool bash {\"command\": \"sleep 30\", \"summary\": \"work\"}\nsay The kid finished.", summary: "start a kid"}')
 chat=$(drive chat chat "$dir" "tool spawn $kid tool run $timer
 $read
 refuse cyber text \"Half a reply.\" tool bash {\"command\": \"touch ran\", \"summary\": \"it must not run\"} tool bash {\"command\": \"touch ran\", \"summary\": \"nor this\"}
@@ -55,11 +55,9 @@ landed kid
 landed timer
 
 echo "== an agent stopped once finishes; one stopped twice ends, saying why"
-fork=$(jq -nc --arg read "$read" '{fork: [
-  {name: "once", mandate: ($read + "\nrefuse cyber say Half.\nafter a stop\nsay Finished without it.")},
-  {name: "twice", mandate: ($read + "\nrefuse cyber say Half.\nafter a stop\n" + $read + "\nrefuse cyber say Half.\nafter a stop\nsay Never said.")}
-], summary: "start two"}')
-drive say "$chat" "tool spawn $fork
+once=$(jq -nc --arg read "$read" '{name: "once", as: "fork", mandate: ($read + "\nrefuse cyber say Half.\nafter a stop\nsay Finished without it."), summary: "start one"}')
+twice=$(jq -nc --arg read "$read" '{name: "twice", as: "fork", mandate: ($read + "\nrefuse cyber say Half.\nafter a stop\n" + $read + "\nrefuse cyber say Half.\nafter a stop\nsay Never said."), summary: "start another"}')
+drive say "$chat" "tool spawn $once tool spawn $twice
 say Both came back."
 drive settle "$chat" >/dev/null
 drive log "$chat" --full | tail -20

@@ -42,7 +42,7 @@ check("a program has no bash either", none.startsWith("undefined\n"), none);
 check("a call of bash is refused", !direct.startsWith("no"), direct);
 
 const mandate = `${bash(`git clone -q ${join(dir, "origin")} . && ls -A && git log --oneline`)} ${tool("read", { path: "AGENTS.md" })}\nsay Built.`;
-await say(chat, tool("spawn", { start: { engineer: [{ name: "builder", dir: "clones/builder", mandate }] } }));
+await say(chat, tool("spawn", { name: "builder", as: "engineer", dir: "clones/builder", mandate }));
 const child = drive("log", chat).match(/child (\S+) "builder"/)?.[1];
 const [cloned, rules] = child ? await results(child) : ["no child", ""];
 check("its engineer clones into a directory that wasn't there", cloned.includes("AGENTS.md") && cloned.includes("Begin"), cloned);

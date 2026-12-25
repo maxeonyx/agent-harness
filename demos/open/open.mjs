@@ -143,7 +143,7 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
       chat,
       tool("read", address),
       tool("run", { program: `return await read(${JSON.stringify(address)})` }),
-      tool("spawn", { fork: [{ name: "fork", mandate: `${tool("read", address)}\nsay Done.` }] }),
+      tool("spawn", { name: "fork", as: "fork", mandate: `${tool("read", address)}\nsay Done.` }),
       tool("read", { ...address, background: "aside" }),
     );
     const fork = drive("log", chat).match(/child (\S+) "fork"/)[1];
@@ -175,11 +175,11 @@ console.log("\n== a page written by more than one");
   check("its program's write over it is refused", slow.at(-1).includes("changed since you last saw it"), slow.at(-1));
   check("and the page is as the agent left it", (await page()).includes("Again.") && !(await page()).includes("The program's."), await page());
 
-  const fork = (name, ...lines) => ({ name, mandate: [...lines, "say Done."].join("\n") });
-  drive("say", chat, tool("spawn", { fork: [
+  const fork = (name, ...lines) => tool("spawn", { name, as: "fork", mandate: [...lines, "say Done."].join("\n") });
+  drive("say", chat, [
     fork("first", tool("write", { path, content: content("The first fork's.") })),
     fork("second", tool("wait", { after: "4s" }), tool("write", { path, content: content("The second fork's.") }), tool("write", { path, content: content("The first fork's.", "The second fork's.") })),
-  ] }));
+  ].join(" "));
   drive("settle", chat);
   const second = await results(drive("log", chat).match(/child (\S+) "second"/)[1]);
   second.slice(-2).forEach((s) => console.log(`      ${s.replace(/\s+/g, " ")}`));
@@ -205,16 +205,16 @@ console.log("\n== a model alone");
   const label = (await say(chat, tool("find", { words, max_only: true })))[0].match(/max:\w+/g).at(-1);
   await say(chat, "He says it in a message.\nsay Noted.");
   const message = (await say(chat, tool("find", { words: "He says it in a message", max_only: true })))[0].match(/max:\w+/g).at(-1);
-  drive("say", chat, tool("spawn", { start: { brief: "A brief.", quotes: [label, message], blank: [{ name: "alone", mandate: "say Alone." }] } }));
+  drive("say", chat, tool("spawn", { name: "alone", as: "blank", quotes: [label, message], mandate: "say Alone." }));
   drive("settle", chat);
   const entries = await read(drive("log", chat).match(/child (\S+) "alone"/)[1]);
   const texts = entries.flatMap((e) => (e.content && e.role === "user" ? JSON.parse(e.content) : [])).map((b) => b.text);
   console.log(`      ${JSON.stringify(texts)}`);
-  check("it is given its brief, his words as he wrote them, and its mandate", texts.length === 4 && texts[1].startsWith(words) && texts[2].startsWith("He says it in a message.") && !texts.some((t) => t.startsWith("[")), JSON.stringify(texts));
+  check("it is given his words as he wrote them, and its mandate", texts.length === 3 && texts[0].startsWith(words) && texts[1].startsWith("He says it in a message.") && !texts.some((t) => t.startsWith("[")), JSON.stringify(texts));
   const spawn = (await tools(chat)).find((t) => t.name === "spawn").input_schema.properties;
-  check("`spawn` starts one, and opens no chat with it", spawn.start.properties.blank && !spawn.chat.properties.role.enum.includes("blank"), JSON.stringify(spawn.chat));
-  const [refused] = await say(chat, tool("spawn", { chat: { name: "talk", role: "blank", mandate: "say Hello." } }));
-  check("asked to anyway, it says why not", refused.includes("no chat for Max"), refused);
+  check("`spawn` starts one", spawn.as.enum.includes("blank"), JSON.stringify(spawn.as));
+  const [refused] = await say(chat, tool("spawn", { name: "talk", as: "blank", mandate: "say Hello.", for_max: true }));
+  check("it is no chat for Max, and a call that asks for one says why", refused.includes("no chat for Max"), refused);
 }
 
 console.log("\n== a page that takes 10 seconds");

@@ -25,7 +25,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 | `find` | Searches what was said |
 | `bash` | Runs a command |
 | `run` | Runs a JavaScript program that calls the agent's other tools |
-| `spawn` | Starts agents: `fork`, `resume`, `start`, and `chat` for an agent that talks with Max |
+| `spawn` | Starts one agent, `as` a `fork`, a `resume` or a role; `for_max` makes it Max's own chat, for an agent that talks with him |
 | `wait` | For running work, for words, or for a time |
 | `message` | Tells an agent something now, or Max, for the agent he talks with |
 | `stop`, `pass` | As they are |
@@ -40,11 +40,15 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 
 **A PDF**, a file or on the web, opens as its pages, which `offset` and `limit` count: each as its text and then a picture, since the text has the figures exactly and the picture has the layout, the drawings and what was scanned. That is about 3,000 tokens a page (4,000 for a dense one, December 2026), so one `read` shows 10. A program gets every page's text and no picture. `crates/pdf` does it for both readers, in a confined process (`crates/confined`), rather than sending the provider's own `document` block: a page the provider refuses would be refused again on every later request of that context.
 
-**`background: "name"`** is an option on `bash`, `run` and `spawn`. `wait` returns what the call itself would have.
+**`background`** is an option on `bash` and `run`, which it names, and on `spawn`, whose work goes by its agent's name. `wait` returns what the call itself would have.
 
 **A time limit ends the waiting, not the command,** when an agent waits on it: `bash` answers with what was printed so far and the command runs on in the background, for the agent to `wait` for or `stop`. The calls written after it that would have waited for it move there too. Where nobody is there to decide, the limit stops the command: in a program, whose call throws, and in the background, where the agent gave the limit on purpose. `crates/program/src/limit.rs` has how.
 
-**`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.
+**One `spawn` starts one agent,** under one name, which `wait`, `stop`, `pass`, `message` and `read chat:` all take. "I expect each spawn to just be a tool call" (31 Oct 2026). To start several, an agent makes several calls in one response, or loops in a program: when one call listed several, their owner heard none of them until the slowest had finished, a median of 2.5 minutes later in the background and 148 at worst (8 to 25 Dec 2026). A call settles as its agent ended: completed, failed, or interrupted with its report.
+
+**`for_max` in `spawn`** makes the agent a chat of Max's, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist. A fork of a chat holds the chat's definition, and is refused.
+
+**A change to `spawn`'s definition** is tried on each model agents use before it lands, against the one before it: can it start three agents at once, resume the one that did the work for a follow-up, and start a fresh one for unrelated work in the same role? Resuming by accident is what to look for, and if a model does it, `resume` becomes its own tool. With one agent to a call, Opus 5.6 and Sonnet 5.6 did each of the three right in all 112 runs, as with the lists before it in 112 (25 Dec 2026). The agents' reports in such a trial have to be believable: given ones that contradicted what it could see, a model started a fresh agent rather than resume the one that wrote them.
 
 **`message` to `max`** gives him an answer while the work goes on. He asked "Can you not do sudo?", the agent knew 15 seconds later, and he read it on the page after 8 minutes: in slow turns, half of what he asked was known three minutes before he had it (December 2026). Told in words to answer first, an agent still held it for the page, in all 27 replays of such moments; with somewhere to send it, it told him in 15 of 18, and said nothing where it had nothing to tell. His page draws it below the page he was shown, until a newer one takes its place, and in the history where it was said. It is an ordinary `message` call, with no record of its own. A fork leaves telling him to its source.
 
@@ -66,7 +70,7 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 - `keep` and `kept` give programs values that last from one to the next ("persistent variables across tool calls", 23 Dec 2026), with no file and without their agent seeing them. One `keep` sets all that is kept: "if you drop something from keep, it implicitly makes it not available in the future". A program's result says what is kept after its last `keep`, and names what it dropped or changed, since an agent can forget something and the later of two programs' `keep`s wins. What is kept goes with the context: a chat moved back has what was kept there, a fork starts with what its source had, and a compaction with nothing but what a `run` beside it keeps again. A kept function sees the others kept with it by name. A value is saved as the JavaScript that makes it, and what would not come back the same is refused where it was kept. One `keep` holds 4 MiB, some 1M tokens of text, and 8 MiB with `{ more: true }`, which only the refusal mentions: what is saved must load in a later program's 64 MiB heap. The brain never deletes a value, so each different one stays stored; the same one is stored once. `crates/program/src/kept.rs` and `crates/script/src/keep.js` have how.
 - Not callable from a program: what ends a turn (`present`, `done`, `abandon`, the compact tools).
 - A `run` waits for the calls written before it in the same response, and later ones wait for it. `present` waits for the calls before it too: one rule, in the core.
-- A program's `wait` ends only on what it names, never on Max's words. `spawn` returns each agent's outcome, stopped told apart from done.
+- A program's `wait` ends only on what it names, never on Max's words. `spawn` returns `{ok, result}`: `ok` is false if its agent failed or was stopped, and `result` says which. It throws only when no agent started.
 - A running program can't be handed over with `pass`. One program makes at most 1,000 calls in any hour, so one that loops without end is stopped and one that waits between its looks goes on for days.
 
 What a program is, in the code: `Caller::Program` in the core, `crates/script` for the sandbox, `crates/brain/src/programs.rs` for the thread each open run has, `crates/program/src/run.rs` for what agents read. A tool whose definition says what it `returns` is a function in it. In a program `bash` runs with `pipefail`: real models piped a check into `tail` and reported no failures, warned or not.

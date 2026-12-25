@@ -57,7 +57,7 @@ told "$chat"
 echo "== $(at) the chat spawns an autonomous fork that backgrounds a job and waits"
 fork_script="$(bg fjob 8)\ntool wait {}"
 fork_script=${fork_script//\"/\\\"}
-drive say "$chat" "tool spawn {\"fork\": [{\"name\": \"fork\", \"mandate\": \"$fork_script\"}]}
+drive say "$chat" "tool spawn {\"name\": \"fork\", \"as\": \"fork\", \"mandate\": \"$fork_script\"}
 say The fork has reported."
 drive get /view 'any(.rows[]; .Task?.name == "fork")' >/dev/null
 fork=$(drive task fork | jq -r .id)

@@ -18,7 +18,7 @@ const given = async (chat) => (await blocks(chat)).filter((b) => b.role === "use
 // told their labels.
 async function forked(chat, name, calls, end) {
   const mandate = `${calls.map((command) => tool("bash", { command })).join(" ")}\n${tool("wait")}`;
-  drive("say", chat, tool("spawn", { fork: [{ name, mandate }] }));
+  drive("say", chat, tool("spawn", { name, as: "fork", mandate }));
   let labels = [], fork;
   for (const until = Date.now() + 180_000; labels.length < calls.length && Date.now() < until;) {
     await new Promise((r) => setTimeout(r, 300));
@@ -27,7 +27,7 @@ async function forked(chat, name, calls, end) {
   }
   drive("say", fork, end(labels));
   for (const until = Date.now() + 180_000; Date.now() < until;) {
-    const [, came] = (await given(chat)).split(`\n## ${name}\n`);
+    const [, came] = (await given(chat)).split(new RegExp(`Your agent \`${name}\` \\(.*\\) finished:\n`));
     if (came !== undefined) return came;
     await new Promise((r) => setTimeout(r, 300));
   }

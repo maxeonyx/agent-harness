@@ -1,10 +1,12 @@
 //! The `meta` tool set: the lifecycle tools the brain itself implements,
 //! as calls.
 //!
-//! `spawn` opens a scope: one call whose members are forks of the caller,
-//! fresh agents in the roles its role starts, or resumes of its
-//! finished children, or a chat for Max, and which settles with every member's result once
-//! the last is done. `compact_and_continue`, called with nothing, says how
+//! `spawn` opens a scope: one call for the agent it starts, which is a fork
+//! of the caller, a fresh agent in a role its role starts, or a resume of one
+//! of its finished agents, and may be a chat for Max. It settles as that
+//! agent ends, with its last message. A call that lists several ([`one`]), as
+//! running contexts still make, settles with every one's result once the last
+//! is done. `compact_and_continue`, called with nothing, says how
 //! to pack for a compaction ([`crate::carry::guide`]); with a note, it
 //! compacts the caller's context once its round is over
 //! ([`harness_core::task::Compaction`]). `compact_and_report` does the same
@@ -78,11 +80,11 @@ const EVIDENCE: usize = 4 * ATTACHED;
 /// The tool set's name, as roles hold it.
 pub const SET: &str = "meta";
 
-/// The `meta` set the brain `limb` gives a root in a role that starts
+/// The `meta` set the brain `limb` gives a root in `role`, which starts
 /// `roles`; `dir` when the task has a working directory, which a fresh
 /// agent works in unless told otherwise; and `facing` when the task talks
 /// with Max, and so can open a chat for him.
-pub fn set(limb: LimbId, roles: &[&Role], dir: bool, facing: bool) -> ToolSet {
+pub fn set(limb: LimbId, role: &Role, roles: &[&Role], dir: bool, facing: bool) -> ToolSet {
     let forks_only = roles.is_empty();
     // What only a role that can start fresh agents is told of them.
     let fresh = |said: &'static str| if forks_only { "" } else { said };
@@ -97,44 +99,31 @@ to the same place have ended, so you can write a file and commit it in one respo
 every call before it has ended, and the calls after it wait for it. The calls after a `wait` wait for it too, and are \
 not run if something else cut it short. They do run when its time came, or the work it waited for has failed, so put \
 what needs it to succeed in one `run` with the `wait`, and look at `ok` there.\n\n\
-You can start other agents with `spawn`. One call starts a scope: a list of tasks that run at the same time, \
-and its result is each one's result (its last message), once every one of them has finished. Your other calls in \
-the same response run alongside it, and their results wait with its. While they run you wait, so put everything \
-that can run in parallel into one call.\n\n\
-Fork for parts that can run at the same time, and for sequential steps too: a step whose details you will not \
-need afterwards, only its result (an exploration, a search, a build and its checks), is a fork of one task, and your \
-own context keeps just that result. Do a step yourself when what you learn in it carries into the next.{larger}\n\n\
-Each member is {kinds}, and each kind has its own key. \
-A fork (`fork`) continues from this exact point of your context: it knows everything you know, Max's words included, so its mandate can be short, \
-and it shares your cache, so it is cheap. It works in your directory with you. \
-A resume (`resume`) continues the context of an agent you started before that has finished, with a new mandate, so a follow-up question keeps everything it learned. \
-{from_nothing}\
-Each of Max's messages, mandates and answers is labelled `max:…`: name it in `quotes` to give his words verbatim, rather than retelling them, \
-to {fresh_or}a resume, which has not heard what he said to you since it finished.\n\n\
-A fork can itself spawn{and_start}. A spawn reports once, when its last task has finished, so \
-start separately, each in a background `spawn` of its own, the pieces of work you will act on separately.",
+You can start other agents with `spawn`, one to a call. Those you start in one response work at the same time, and you \
+get their results together, so put all that can run in parallel into one response. Start one in the `background` when you \
+have other work meanwhile, or would act on its result before the others are in: each result comes as it lands, and \
+`wait` with `all` joins them.{look}\n\n\
+Fork for parts that can run at the same time, and for a step whose details you will not need afterwards, only its result \
+(an exploration, a search, a build and its checks): your own context keeps just that result. Do a step yourself when \
+what you learn in it carries into the next.{larger}\n\n\
+A fork knows everything you know, Max's words included, so its mandate can be short, and it shares your cache, so it is \
+cheap. It runs on your model, and works in your directory with you. {from_nothing}\
+A resume keeps everything it learned, so ask the agent that did the work, but it has not heard what Max said to you \
+since. Each of Max's messages, mandates and answers is labelled `max:…`: name it in `quotes` to give his words verbatim, \
+rather than retelling them.",
+        look = match role.tools.iter().any(|t| t == crate::history::SET) {
+            true => " `read` `chat:NAME` to see how one is doing.",
+            false => "",
+        },
         larger = match hands {
             true => " Start a fresh agent for a larger task, or for work in another role.",
             false => "",
         },
-        kinds = match forks_only {
-            true => "a fork of you or a resume",
-            false => "a fork of you, a resume, or a fresh agent",
-        },
         from_nothing = fresh(
-            "A fresh agent (`start`, under its role) starts from nothing but its role, the `brief` and `quotes` its `start` shares, and its mandate, so say everything it needs. "
+            "A fresh agent starts from nothing but its role, its mandate and the `quotes` you give it, so say everything it needs; \
+what several need goes in a file they each read, or in each mandate, from a program, if their role opens no files. "
         ),
-        fresh_or = fresh("fresh agents, or to "),
-        and_start = fresh(", and start the roles you can"),
     );
-    let chats = facing && roles.iter().any(|r| !r.tools.is_empty());
-    if chats {
-        said.push_str(
-            "\n\nA `chat` is Max's own, with a fresh agent, for when he should talk to one himself rather than through \
-you. It appears in his queue and waits on him whenever its turn ends. It is background work of yours under its name, so \
-the call returns at once, and when he marks it done, its last message comes to you.",
-        );
-    }
     if forks_only {
         said.push_str("\n\nYou cannot start fresh agents, only forks of yourself.");
     } else {
@@ -195,7 +184,7 @@ the evidence (the log line, the command's output), cite it rather than retelling
 agent you started. Without the brackets, a label only names the call.",
     );
     said.push_str(
-        "\n\nWhere a tool takes a `background` name, give one and the call returns at once, while the work goes on. Say what you \
+        "\n\nWhere a tool takes `background`, the call returns at once, while the work goes on. Say what you \
 are starting. When you have nothing to do until it lands, `wait`: each result comes whole and is given you only there. \
 Never `sleep` on your own work. A result that lands while you are not waiting reaches you as a message, and starts a new \
 turn if yours has ended. Words, Max's or another agent's message, end a wait, saying what still runs.\n\n\
@@ -208,8 +197,8 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
     );
     let spawn = json!({
         "name": SPAWN,
-        "description": "Start agents to do parts of your work, together or a step at a time, and wait for all of their results.",
-        "input_schema": members_schema(roles, dir, chats)
+        "description": "Start an agent to do part of your work. Its last message is your result, once it has finished. Several in one response work at the same time.",
+        "input_schema": spawn_schema(roles, dir, facing)
     });
     let carry = json!({ "type": "string", "description": "Your note to yourself: what only you know, and no call can fetch. Left out, nothing is compacted, and you are told how to pack." });
     let mut continues = json!({ "carry": carry });
@@ -300,9 +289,7 @@ To an agent: one that",
     let mut tools = vec![
         tool(
             SPAWN,
-            Some(
-                "`[{name, outcome, result}]`, one for each agent, its `outcome` `done`, `failed` or `stopped`",
-            ),
+            Some("`{ok, result}`, `ok` false if its agent failed or was stopped"),
             spawn,
         ),
         tool(COMPACT_AND_CONTINUE, None, compact_and_continue),
@@ -343,99 +330,55 @@ To an agent: one that",
     }
 }
 
-/// The input schema of `spawn`: one key per kind of
-/// member, each with exactly the fields that kind takes, so a field that
-/// cannot apply cannot be written. `start` has one key per role in
-/// `roles`, and a `dir` only for a role whose agents work in a directory,
-/// required when the caller has none of its own to give them. `chat` is
-/// there only for a caller that `chats`, and of no role that holds nothing:
-/// that is a model alone, and a chat holds the page.
-fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
-    let name =
-        json!({ "type": "string", "description": "Short and descriptive, such as `wordcount`." });
-    let mandate = json!({ "type": "string", "description": "What this agent must do, and how to check it is done." });
-    let quotes = |whom: &str| {
-        json!({
+/// The input schema of `spawn`, with what cannot apply left out: the roles of
+/// a caller that starts none, a `dir` if none of `roles` works in one, and
+/// [`FOR_MAX`] but for a caller `facing` him. A role that holds nothing is a
+/// model alone, and no chat of his: a chat holds the page.
+fn spawn_schema(roles: &[&Role], dir: bool, facing: bool) -> Value {
+    let kinds = [FORK, RESUME].into_iter();
+    let kinds: Vec<&str> = kinds.chain(roles.iter().map(|r| r.name.as_str())).collect();
+    let mut how = "`fork`: a copy of you from this point, knowing all you know. `resume`: your finished agent of this name, \
+going on with all it knows."
+        .to_owned();
+    let mut effort = "a fork's is yours, a resume's what it last was".to_owned();
+    if !roles.is_empty() {
+        how.push_str(" Or a role: a fresh agent, knowing only what you tell it.");
+        effort.push_str(", a fresh agent's its role's");
+    }
+    let mut properties = json!({
+        "name": { "type": "string", "description": "What it goes by, for you and for Max: short and descriptive, such as `wordcount`." },
+        AS: { "type": "string", "enum": kinds, "description": how },
+        "mandate": { "type": "string", "description": "What it must do, and how to check it is done." },
+        "quotes": {
             "type": "array",
             "items": { "type": "string" },
-            "description": format!("Labels of Max's words (`max:…`) to give {whom} verbatim.")
-        })
-    };
-    let list = |description: String, properties: Value, required: Vec<&str>| {
-        json!({
-            "type": "array",
-            "description": description,
-            "items": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false
-            }
-        })
-    };
-    let mut properties = json!({
-        "fork": list(
-            "Forks of you, each continuing from this point of your context.".into(),
-            json!({ "name": name, "mandate": mandate, "effort": effort_field("yours") }),
-            vec!["name", "mandate"],
-        ),
-        "resume": list(
-            "Finished agents you started, each continued with a new mandate.".into(),
-            json!({
-                "agent": { "type": "string", "description": "The name of the finished agent you started." },
-                "mandate": mandate,
-                "quotes": quotes("it, before its new mandate"),
-                "effort": effort_field("what it last ran at")
-            }),
-            vec!["agent", "mandate"],
-        ),
+            "description": "Labels of Max's words (`max:…`) to give it verbatim."
+        },
     });
-    if !roles.is_empty() {
-        let mut start = json!({
-            "brief": { "type": "string", "description": "What every fresh agent in this call is given before its own mandate." },
-            "quotes": quotes("every fresh agent, after the brief")
-        });
-        for role in roles {
-            let mut fields =
-                json!({ "name": name, "mandate": mandate, "effort": effort_field("its role's") });
-            let mut required = vec!["name", "mandate"];
-            if role.works_in_a_directory() {
-                fields["dir"] = dir_field(dir, "Where it works");
-                if !dir {
-                    required.push("dir");
-                }
-            }
-            start[&role.name] = list(format!("Fresh `{}` agents.", role.name), fields, required);
-        }
-        properties["start"] = json!({
-            "type": "object",
-            "description": "Fresh agents, under their roles, and what all of them share.",
-            "properties": start,
-            "additionalProperties": false
+    if roles.iter().any(|r| r.works_in_a_directory()) {
+        properties["dir"] = dir_field(
+            dir,
+            "Where a fresh agent works, if its role holds a workspace",
+        );
+    }
+    properties["effort"] = effort_field(&effort);
+    properties[BACKGROUND] = json!({
+        "type": "boolean",
+        "description": "The call returns at once, and its result comes when it finishes, whatever else still runs."
+    });
+    if facing && roles.iter().any(|r| !r.tools.is_empty()) {
+        properties[FOR_MAX] = json!({
+            "type": "boolean",
+            "description": "A role's agent as Max's own chat, for when he should talk to it himself rather than through you. It runs in the \
+        background, waits on him whenever its turn ends, and gives you its last message once he says it's done."
         });
     }
-    if chats {
-        let able = roles.iter().filter(|r| !r.tools.is_empty());
-        let mut chat = json!({
-            "name": name,
-            "role": { "type": "string", "enum": able.map(|r| &r.name).collect::<Vec<_>>() },
-            "mandate": { "type": "string", "description": "What this agent is for and what Max needs from it: everything it needs, since it starts fresh." },
-            "quotes": quotes("it"),
-            "effort": effort_field("its role's")
-        });
-        if roles.iter().any(|r| r.works_in_a_directory()) {
-            chat["dir"] = dir_field(dir, "Where it works, if its role works in a directory");
-        }
-        properties[CHAT] = json!({
-            "type": "object",
-            "description": "A chat for Max with a fresh agent, opened in a call of its own.",
-            "properties": chat,
-            "required": ["name", "role", "mandate"],
-            "additionalProperties": false
-        });
-    }
-    properties[BACKGROUND] = background_field();
-    json!({ "type": "object", "properties": properties })
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": ["name", AS, "mandate"],
+        "additionalProperties": false
+    })
 }
 
 /// The [`BACKGROUND`] option of a tool.
@@ -1396,9 +1339,9 @@ pub(crate) fn ended(task: &Task) -> &'static str {
 fn finished(state: &State, from: &Task, done: &Task) -> String {
     let (name, how) = (&done.name, ended(done));
     let next = match state.owner(done.id) == Some(from.id) {
-        true => format!(
-            "to have it go on, `{SPAWN}` a `resume` of `{name}`, with this as its `mandate`"
-        ),
+        true => {
+            format!("to have it go on, `{SPAWN}` it `{AS}` `{RESUME}`, with this as its `mandate`")
+        }
         false => "only Max can reopen it, so tell him instead".to_owned(),
     };
     format!("`{name}` {how} before your message, so nothing reads it; {next}.")

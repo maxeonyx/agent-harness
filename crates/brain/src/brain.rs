@@ -875,10 +875,13 @@ impl Brain {
         if limb != self.brain {
             return state.described(limb)?.description.set(name).cloned();
         }
-        let starts = || Some(startable(state, state.role(task.role)?));
-        let dir = state.workdir(task).is_some();
         Some(match name {
-            meta::SET => meta::set(self.brain, &starts()?, dir, state.faces_max(task.id)),
+            meta::SET => {
+                let role = state.role(task.role)?;
+                let dir = state.workdir(task).is_some();
+                let facing = task.mode == Mode::UserFacing;
+                meta::set(self.brain, role, &startable(state, role), dir, facing)
+            }
             max::SET => max::set(self.brain),
             web::SET => web::set(),
             history::SET => history::set(self.brain),

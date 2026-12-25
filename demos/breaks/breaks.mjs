@@ -113,7 +113,7 @@ function scripts(r, ledger, dirs) {
   const quick = () => `say noted ${token("S")}\nover`;
   function program(depth) {
     const c = () => `bash({command: ${JSON.stringify(command())}})`;
-    const kid = depth < 2 ? `await spawn({fork: [{name: "${token("p")}", mandate: ${JSON.stringify(script(depth + 1, r.int(1, 2)))}}]});` : "";
+    const kid = depth < 2 ? `await spawn({name: "${token("p")}", as: "fork", mandate: ${JSON.stringify(script(depth + 1, r.int(1, 2)))}});` : "";
     return tool("run", { program: `const out = await Promise.allSettled([${c()}, ${c()}]);\n${r.chance(0.5) ? kid : ""}${r.chance(0.3) ? 'await wait({after: "2s"});' : ""}\nawait bash({command: ${JSON.stringify(command())}}).catch(() => {});\nreturn out.map((o) => o.status);`, ...(r.chance(0.3) ? { background: token("prog") } : {}) });
   }
   // Replies that end a context or the agent, with nothing run that starting
@@ -122,14 +122,9 @@ function scripts(r, ledger, dirs) {
     "full", "error 400 scripted: no", "garble", tool("compact_and_continue", { carry: "error 400 scripted: no" }), tool("compact_and_continue", { carry: "full" }),
     "refuse cyber say a\nafter a stop\nsay b\nover", "refuse cyber say a\nafter a stop\nrefuse cyber say b\nover", `flaky 503 cut bash {"comm\n${quick()}`,
   ]);
-  function member(depth) {
-    if (r.chance(0.2)) return { name: token("a"), mandate: ends() };
-    return { name: token("a"), mandate: script(depth + 1, r.int(1, 4)) };
-  }
-  function spawn(depth, background) {
-    const more = background ? { background } : {};
-    if (r.chance(0.2)) return tool("spawn", { start: { engineer: [{ ...member(depth), dir: r.pick(dirs) }] }, ...more });
-    return tool("spawn", { fork: Array.from({ length: r.int(1, 2) }, () => member(depth)), ...more });
+  function spawn(depth, name, more = {}) {
+    const mandate = r.chance(0.2) ? ends() : script(depth + 1, r.int(1, 4));
+    return tool("spawn", { name, ...(r.chance(0.2) ? { as: "engineer", dir: r.pick(dirs) } : { as: "fork" }), mandate, ...more });
   }
   // `steps` lines, then the end of its turn.
   function script(depth, steps) {
@@ -146,14 +141,12 @@ function scripts(r, ledger, dirs) {
       else if (kind === "timeout") say(bash({ timeout_ms: 1000 }));
       else if (kind === "background") { const b = token("b"); running.push(b); say(bash({ background: b })); }
       else if (kind === "program") say(program(depth));
-      else if (kind === "spawn") { const line = spawn(depth); say(line); const m = /"name":"(a\d+)"/.exec(line); if (m) finished.push(m[1]); }
+      else if (kind === "spawn") { const names = Array.from({ length: r.int(1, 2) }, () => token("a")); say(names.map((name) => spawn(depth, name)).join(" ")); finished.push(names[0]); }
       else if (kind === "kids") {
-        const b = token("b");
-        running.push(b);
-        const line = spawn(depth, b);
-        say(line);
-        const m = /"name":"(a\d+)"/.exec(line);
-        if (m && r.chance(0.5)) lines.push(tool("message", { to: m[1], words: r.chance(0.5) ? `Word ${token("M")}.\n${quick()}` : `Word ${token("M")}.\n${bash()}\n${quick()}` }));
+        const a = token("a");
+        running.push(a);
+        say(spawn(depth, a, { background: true }));
+        if (r.chance(0.5)) lines.push(tool("message", { to: a, words: r.chance(0.5) ? `Word ${token("M")}.\n${quick()}` : `Word ${token("M")}.\n${bash()}\n${quick()}` }));
       } else if (kind === "wait") say(tool("wait", r.chance(0.5) ? { on: [running.pop()] } : { all: true, after: "8s" }));
       else if (kind === "stop") say(tool("stop", { call: running.pop() }));
       else if (kind === "pass") say(tool("pass", { call: running.pop(), why: "It is yours now." }));
@@ -161,7 +154,7 @@ function scripts(r, ledger, dirs) {
       else if (kind === "up") say(tool("message", { to: "owner", words: `Word ${token("M")}.\n${r.chance(0.5) ? bash() + "\n" : ""}${quick()}` }));
       else if (kind === "effort") say(tool("settings", { effort: r.pick(["low", "medium", "high"]) }));
       else if (kind === "write") say(tool("write", { path: `f${r.int(1, 3)}-${token("w")}.txt`, content: "x".repeat(r.int(1, 3000)) }));
-      else if (kind === "resume") say(tool("spawn", { resume: [{ agent: finished.pop(), mandate: script(2, r.int(1, 2)) }] }));
+      else if (kind === "resume") say(tool("spawn", { name: finished.pop(), as: "resume", mandate: script(2, r.int(1, 2)) }));
       else if (kind === "compact") {
         // It goes on from its note: the rest of its script.
         say(bash());

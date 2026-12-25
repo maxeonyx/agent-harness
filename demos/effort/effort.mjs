@@ -50,7 +50,7 @@ is("two changes before one request are one, and the level it has is none", await
 is("it was told of each change once", await told(chat), 2);
 
 await say(chat, `Fork at another level.
-${tool("spawn", { fork: [{ name: "kid", effort: "low", mandate: `Look.\n${look}\n${set("effort", "high")}\nsay Looked.` }] })}
+${tool("spawn", { name: "kid", as: "fork", effort: "low", mandate: `Look.\n${look}\n${set("effort", "high")}\nsay Looked.` })}
 say Forked.`);
 const kid = (await task("kid")).id;
 is("a fork runs at its own level, and changes it", (await levels(kid)).split(" ").slice(-3).join(" "), "low low high");

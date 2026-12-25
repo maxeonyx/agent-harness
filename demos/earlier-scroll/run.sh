@@ -58,7 +58,7 @@ port=$(cat .drive.ignore/earlier-scroll/port)
 # turn at a time as he nears it.
 plain() { turn "$1" | sed '$d'; echo 'long 6'; }
 long=$(drive page chat chat "slow 500 long 40" sleep 2500 press Stop sleep 1500 | sed -n 's/^chat //p')
-drive say "$long" 'tool spawn {"fork":[{"name":"helper","mandate":"say Helped."}],"summary":"Start a helper"}
+drive say "$long" 'tool spawn {"name":"helper","as":"fork","mandate":"say Helped.","summary":"Start a helper"}
 say Started a helper.'
 drive settle "$long" >/dev/null
 for n in $(seq 3 40); do

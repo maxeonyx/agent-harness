@@ -30,7 +30,7 @@ mkdir -p "$dir"
 kid="$(tool message '{to: "owner", words: "say Thanks, kid: I read you.", summary: "tell the owner"}')
 $(tool bash '{command: "sleep 120; echo kid slept", summary: "sleep"}')
 say I slept and woke."
-chat=$(drive chat chat "$dir" "$(tool spawn '{fork: [{name: "kid", mandate: $m}], background: "kid", summary: "start kid"}' --arg m "$kid")
+chat=$(drive chat chat "$dir" "$(tool spawn '{name: "kid", as: "fork", mandate: $m, background: true, summary: "start kid"}' --arg m "$kid")
 say Started kid.")
 echo "== $(at) 1. kid tells the chat $chat, which waits on Max, something"
 until drive log "$chat" | grep -q "^agent: Thanks, kid"; do sleep 0.5; done
@@ -68,7 +68,7 @@ echo
 echo "== $(at) 4. an owner waits on a member that waits for words"
 listener="$(tool wait '{summary: "wait for words"}')
 say Owner answered."
-owner=$(drive chat chat "$dir" "$(tool spawn '{fork: [{name: "listener", mandate: $m}], background: "listener", summary: "start listener"}' --arg m "$listener")
+owner=$(drive chat chat "$dir" "$(tool spawn '{name: "listener", as: "fork", mandate: $m, background: true, summary: "start listener"}' --arg m "$listener")
 $(tool wait '{on: ["listener"], summary: "wait on listener"}')
 $(tool message '{to: "listener", words: "say Owner answered.", summary: "answer listener"}')
 $(tool wait '{on: ["listener"], summary: "wait on listener"}')

@@ -80,7 +80,7 @@ news = await saw();
 check("both kept what they had, and what was dropped is named", news.includes("No longer kept: swap, count.") && /^4$/m.test(news) && readFileSync(join(dir, "began.txt"), "utf8") === "began\n");
 
 news = await does([
-  tool("spawn", { background: "helper", fork: [{ name: "helper", mandate: `${run('await bash({ command: "sleep 2" }); const had = Object.keys(await kept()); await write({ path: "had.txt", content: had.join() }); await keep({ theirs: 1 });')}\nsay The helper is done.` }] }),
+  tool("spawn", { name: "helper", as: "fork", background: true, mandate: `${run('await bash({ command: "sleep 2" }); const had = Object.keys(await kept()); await write({ path: "had.txt", content: had.join() }); await keep({ theirs: 1 });')}\nsay The helper is done.` }),
   run("await keep({ mine: 1 });"),
   tool("wait"),
   run("return Object.keys(await kept());"),

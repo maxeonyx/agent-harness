@@ -99,7 +99,7 @@ const url = `http://127.0.0.1:${fs.readFileSync(path.join(at, "port"), "utf8").t
 const work = path.join(at, "work");
 fs.mkdirSync(work, { recursive: true });
 let turns = 0;
-const spawning = () => `Spawn ${++turns}.\ntool spawn ${JSON.stringify({ fork: ["one", "two"].map((n) => ({ name: `${n}-${turns}`, mandate: "say done" })) })}\nsay spawned`;
+const spawning = () => `Spawn ${++turns}.\n${["one", "two"].map((n) => `tool spawn ${JSON.stringify({ name: `${n}-${turns}`, as: "fork", mandate: "say done" })}`).join(" ")}\nsay spawned`;
 const chat = await drive("chat", "chat", work, spawning());
 const append = async () => { await drive("say", chat, spawning()); await drive("settle", chat, "--timeout", "120"); };
 await drive("settle", chat, "--timeout", "120");

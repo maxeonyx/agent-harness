@@ -306,6 +306,9 @@ let link0 = null; // the proxy the page reaches the brain through
 const page = () => `http://127.0.0.1:${link0.port}/`;
 const view = async () => (await fetch(`http://127.0.0.1:${port()}/view`)).json();
 
+// A scripted call that forks `name`.
+const forks = (name, mandate) => `tool spawn ${JSON.stringify({ name, as: "fork", mandate })}`;
+
 // A task with `n - 1` below it, as its mandate's script: about √n
 // children, spawned in three waves, so it has about four legs.
 function tree(n) {
@@ -314,7 +317,7 @@ function tree(n) {
   const sizes = Array.from({ length: k }, (_, i) => Math.floor((n - 1) / k) + (i < (n - 1) % k ? 1 : 0));
   const per = Math.ceil(k / 3), waves = [];
   for (let i = 0; i < k; i += per) waves.push(sizes.slice(i, i + per));
-  return ["Node.", ...waves.map((w, i) => `tool spawn ${JSON.stringify({ fork: w.map((s, j) => ({ name: `w${i}-${j}`, mandate: tree(s) })) })}`), "say ok"].join("\n");
+  return ["Node.", ...waves.map((w, i) => w.map((s, j) => forks(`w${i}-${j}`, tree(s))).join(" ")), "say ok"].join("\n");
 }
 
 const chats = [];
@@ -653,7 +656,7 @@ async function quick(browser, t, probe, longest, streamers) {
   const from = Date.now();
   const { events } = await traced(browser, t, async () => {
     for (let i = 0; i < 3; i++) {
-      await drive("say", probe, `Spawn ${i}.\ntool spawn ${JSON.stringify({ fork: [{ name: `s${i}`, mandate: "say done" }] })}\nsay spawned`);
+      await drive("say", probe, `Spawn ${i}.\n${forks(`s${i}`, "say done")}\nsay spawned`);
       await settle(probe, 120);
       await wait(3000);
     }
@@ -786,9 +789,9 @@ WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.
 // kept layout, laid by its worker too.
 async function appends(browser, t) {
   const root = chats[0];
-  const member = (name, secs) => ({ name, mandate: `tool bash ${JSON.stringify({ command: `sleep ${secs}` })}\nsay done` });
+  const sleeps = (name, secs) => forks(name, `tool bash ${JSON.stringify({ command: `sleep ${secs}` })}\nsay done`);
   const { events } = await traced(browser, t, async () => {
-    await drive("say", root, `Append.\ntool spawn ${JSON.stringify({ fork: [member("first", 5), member("second", 20)] })}\nsay appended`);
+    await drive("say", root, `Append.\n${sleeps("first", 5)} ${sleeps("second", 20)}\nsay appended`);
     await settle(root, 180);
     await wait(3000);
   }, ["blink.user_timing"]);
@@ -815,7 +818,7 @@ async function folding(t, probe) {
   const typing = async (ms) => { for (const end = Date.now() + ms; Date.now() < end; await wait(4000)) { await press("x", 88, "x"); await press("Backspace", 8); } };
   const row = async (id) => (await view()).rows[`task:${id}`]?.Task;
   const finished = async (owner, name) => Object.values((await view()).rows).map((r) => r.Task).find((x) => x?.owner === owner && x.name === name && x.waiting?.kind === "done");
-  const spawning = (name) => `Spawn ${name}.\ntool spawn ${JSON.stringify({ fork: [{ name, mandate: "say done" }] })}\nsay spawned`;
+  const spawning = (name) => `Spawn ${name}.\n${forks(name, "say done")}\nsay spawned`;
 
   await evaluate(t.S, `location.hash = "#${probe}"`);
   await until(t.S, "!document.querySelector('#panel').hidden", 30);
@@ -995,7 +998,7 @@ async function longRun(t, probe, longest) {
       for (const way of [-1, 1]) for (let i = 0; i < 20; i++) { await evaluate(S, `document.querySelector("#panel .scroll").scrollBy(0, ${way * 1.8} * innerHeight)`); await wait(100); }
     });
 
-    const root = await chat(`Day ${n}.\ntool spawn ${JSON.stringify({ fork: [{ name: "leaf", mandate: "say done" }] })}\nsay spawned`);
+    const root = await chat(`Day ${n}.\n${forks("leaf", "say done")}\nsay spawned`);
     await settle(root, 120);
     await look(root);
     await drive("act", "abandon", root, "0");

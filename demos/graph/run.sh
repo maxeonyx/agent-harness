@@ -20,7 +20,7 @@ drive up
 mkdir -p "$at/a" "$at/b"
 port=$(cat "$at/port")
 
-a=$(drive chat chat "$PWD/$at/a" 'tool spawn {"fork": [{"name": "B", "mandate": "say B is done."}, {"name": "C", "mandate": "say C is done."}, {"name": "D", "mandate": "say D is done."}]}
+a=$(drive chat chat "$PWD/$at/a" 'tool spawn {"name": "B", "as": "fork", "mandate": "say B is done."} tool spawn {"name": "C", "as": "fork", "mandate": "say C is done."} tool spawn {"name": "D", "as": "fork", "mandate": "say D is done."}
 tool compact_and_continue {"carry": "B, C and D are done.\\nsay Carried on."}')
 drive settle "$a" >/dev/null
 drive say "$a" "say First words." >/dev/null
@@ -30,7 +30,7 @@ drive settle "$a" >/dev/null
 # Max edits his second message, as he does on the page.
 edited='tool bash {"command": "sleep 5", "background": "nap"}
 say Napping.
-tool spawn {"fork": [{"name": "f", "mandate": "say A fork of A."}]}
+tool spawn {"name": "f", "as": "fork", "mandate": "say A fork of A."}
 say Forked.'
 drive page open "$a" click '.moves .mv[title^="Edit this message"] @last' \
   eval "(() => { const box = document.querySelector('.field textarea'); box.value = $(jq -Rs . <<<"$edited"); box.dispatchEvent(new Event('input', {bubbles: true})); })()" \
@@ -41,7 +41,7 @@ drive settle "$a" >/dev/null
 work='tool bash {"command": "sleep 600", "timeout_ms": 600000, "summary": "work for ten minutes"}
 say Done.'
 w=$(drive chat chat "$PWD/$at/b" "tool bash {\"command\": \"sleep 600\", \"timeout_ms\": 600000, \"background\": \"watch\"}
-tool spawn {\"fork\": [{\"name\": \"one\", \"mandate\": $(jq -Rs . <<<"$work")}, {\"name\": \"two\", \"mandate\": $(jq -Rs . <<<"$work")}, {\"name\": \"three\", \"mandate\": $(jq -Rs . <<<"$work")}]}
+$(for name in one two three; do jq -jn --arg name $name --arg work "$work" '"tool spawn \({$name, as: "fork", mandate: $work}) "'; done)
 say All three are done.")
 sleep 3
 

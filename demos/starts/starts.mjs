@@ -35,10 +35,8 @@ async function context(chat) {
 const clone = join(dirs, "clone");
 const starter = start("chat", dirs, [
   bash("sleep 3; git clone -q origin clone; date +cloned=%s%N"),
-  tool("spawn", {
-    start: { engineer: [{ name: "cloned", dir: "clone", mandate: `${bash("ls -A; date +%s%N")}\nsay Built.` }] },
-    fork: [{ name: "beside", mandate: `${bash("date +beside=%s%N")}\nsay Looked.` }],
-  }),
+  tool("spawn", { name: "cloned", as: "engineer", dir: "clone", mandate: `${bash("ls -A; date +%s%N")}\nsay Built.` }),
+  tool("spawn", { name: "beside", as: "fork", mandate: `${bash("date +beside=%s%N")}\nsay Looked.` }),
 ].join(" "));
 const engineer = (await task("cloned")).id;
 const time = (text, what) => BigInt(text.match(new RegExp(`${what}=(\\d+)`))?.[1] ?? 0);
@@ -49,7 +47,7 @@ check("and a fork written beside it ran before the clone was made", time(beside,
 rmSync(clone, { recursive: true });
 await say(starter, [
   bash("sleep 3; git clone -q origin clone"),
-  tool("spawn", { resume: [{ agent: "cloned", mandate: `${bash('echo "again=$(cat AGENTS.md)"')}\nsay Built again.` }] }),
+  tool("spawn", { name: "cloned", as: "resume", mandate: `${bash('echo "again=$(cat AGENTS.md)"')}\nsay Built again.` }),
 ].join(" "));
 const resumed = await context((await task("cloned")).id);
 check("an engineer resumed beside a new clone of its directory starts once that is whole", resumed.includes("again=Rule one."));

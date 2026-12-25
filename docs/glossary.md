@@ -42,7 +42,7 @@ The words the vision, the plan and Max use, and what the code calls each. A cell
 | Chat | An agent Max started or opened: user-facing. It waits on him whenever its turn ends, and only he says it is done, in words its agent marks with `done`. | `task::Mode::UserFacing`; `task::TaskEvent::Close`; `state::Waiting::Max` |
 | Request | One call to the model. | `model_call::ModelCall` |
 | Call | One tool call. | `call::Call` |
-| Scope | The set of tasks a spawn starts. In a foreground spawn the parent makes no further decision until every result is in; in a background spawn it carries on and joins later. | `task::Scope`, owned by its spawn call |
+| Scope | What a spawn opens for the agent it starts, and any aside Max opens on that agent joins it. In the foreground the parent makes no further decision until every result of the response is in; in the background it carries on and joins later. Records from before hold several agents in one. | `task::Scope`, owned by its spawn call |
 | Message, watch | The two relationships between tasks that own nothing. A message is words delivered to a live task, or to Max from the agent he talks with, which he sees below its page. A watch wakes a task when work it doesn't own settles or is abandoned; one that would close a circle of waits is refused. | A message is `message::Message`; a watch is not built. |
 | Hold | Using a resource (a clone, a tab, a dev server) without owning it; the resource is cleaned up after its last holder ends. | Not built. |
 | Fork | A child agent that starts from its parent's context, sharing its cache, and returns its last message. Or a chat Max starts from what another of his knows, which is then a chat of its own. | `task::Origin::Fork` |

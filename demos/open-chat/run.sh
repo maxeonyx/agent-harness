@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# An orchestrator opens a chat for Max with `spawn`'s `chat`: a fresh engineer
+# An orchestrator opens a chat for Max with `spawn`'s `for_max`: a fresh engineer
 # that is his, in his queue and waiting on him, owned by the orchestrator
 # as background work. Max talks to it, marks it done, and its last
 # message reaches the orchestrator as a message. Scripted: no model call.
@@ -33,7 +33,7 @@ echo "== the orchestrator hears"
 drive log "$opener"
 echo
 echo "== the orchestrator opens another chat, then stops it"
-drive say "$opener" $'tool spawn {"chat":{"name":"spare","role":"designer","mandate":"say Hi."}}\ntool stop {"call":"spare"}\nsay Stopped spare.'
+drive say "$opener" $'tool spawn {"name":"spare","as":"designer","mandate":"say Hi.","for_max":true}\ntool stop {"call":"spare"}\nsay Stopped spare.'
 drive settle "$opener" >/dev/null
 until drive log "$opener" | grep -q "spare.*was stopped"; do sleep 0.2; done
 drive log "$opener" | sed -n '/Stopped spare/,$p'

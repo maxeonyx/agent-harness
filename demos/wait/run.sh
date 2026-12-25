@@ -21,8 +21,8 @@ mandate=$(python3 - <<'PY'
 import json
 def fork(name, secs):
     bash = json.dumps({"command": f"sleep {secs}; echo {name} checked"})
-    return json.dumps({"background": name, "fork": [
-        {"name": name, "mandate": f"tool bash {bash}\nsay {name}: all green after {secs} s."}]})
+    return json.dumps({"name": name, "as": "fork", "background": True,
+        "mandate": f"tool bash {bash}\nsay {name}: all green after {secs} s."})
 print("\n".join([
     " ".join(f"tool spawn {fork(n, s)}" for n, s in [("a", 3), ("b", 14), ("c", 22)]),
     "tool wait {}",
