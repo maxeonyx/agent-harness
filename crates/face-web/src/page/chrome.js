@@ -7,6 +7,7 @@ import { startFind } from "./newchat.js";
 import { shown } from "./shown.svelte.js";
 import Builds from "./Builds.svelte";
 import { can } from "./tab.js";
+import { now } from "./clock.js";
 import Usage from "./Usage.svelte";
 
 // ─── Telling Max when he is not looking ───────────────────────────────────
@@ -52,7 +53,9 @@ export function renderCorner() {
   shown.brain = view.brain;
   shown.holdKind = hold?.kind ?? null;
   shown.holdUntil = hold?.until ?? null;
-  shown.refused = view.tasks.some((t) => t.failures && t.trouble?.text?.startsWith("login: 401:"));
+  // Only of a request sent again since: one he stopped or paused keeps the
+  // refusal it ended on, though the login may work again.
+  shown.refused = view.tasks.some((t) => t.failures && t.trouble?.text?.startsWith("login: 401:") && t.trouble.retry > now() - 60_000);
   shown.source = view.source ?? null;
   shown.superseded = view.superseded ?? null;
   shown.faults = view.faults ?? null;
