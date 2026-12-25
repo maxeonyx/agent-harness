@@ -92,7 +92,8 @@ export const startFork = (t, text, files, after) => start({ name: nameFrom(saidI
 // chat's match in its words a row of its own, so that no row he has seen
 // moves or changes what it opens. In each part his own chats come before the
 // agents', then the latest first. Enter or a click opens one, at the
-// match; the arrows choose; Esc lets it go. The words are searched by the face
+// match, and an Enter before there is one opens the first to come; the arrows
+// choose; Esc lets it go. The words are searched by the face
 // (`/find`), which holds every context; the page holds only the open one.
 // With nothing typed, it lists what waits for him, then his latest other
 // chats, as they were when it opened, so none moves under his finger. The
@@ -100,7 +101,7 @@ export const startFork = (t, text, files, after) => start({ name: nameFrom(saidI
 const findEl = $("#find"), foundEl = $("#found"), noteEl = el("div", "none");
 export let finding = "", found = new Set();
 const OTHERS = 10;
-let hits = [], chosen = 0, asking = 0;
+let hits = [], chosen = 0, asking = 0, entered = false;
 export function startFind() {
   if (findEl.hidden) { findEl.hidden = false; seek(); }
   findEl.focus(); findEl.select();
@@ -112,7 +113,7 @@ function endFind() {
 findEl.addEventListener("input", seek);
 function seek() {
   const dimmed = finding !== "", ask = ++asking, q = finding = bare(findEl.value.trim());
-  hits = []; found = new Set();
+  hits = []; found = new Set(); entered = false;
   foundEl.replaceChildren(noteEl);
   const latest = (tasks) => tasks.map((t) => ({ task: t.id, at: t.waiting?.since ?? t.created.at, his: !t.owner }))
     .sort((a, b) => Number(b.his) - Number(a.his) || b.at - a.at);
@@ -137,6 +138,7 @@ function seek() {
       if (ask !== asking) return;
       const first = hits.length === 0;
       addFound(said ?? []);
+      if (entered && hits.length) return open(0);
       if (first) choose(0);
       drawMap();
       noteEl.textContent = said ? "Nothing said matches" : "The search failed: type again to retry";
@@ -180,8 +182,8 @@ function choose(i) {
 }
 function open(i) {
   const h = hits[i];
+  if (!h) { entered = true; return; }
   endFind();
-  if (!h) return;
   go(h.task, h.entry);
 }
 findEl.addEventListener("keydown", (e) => {
