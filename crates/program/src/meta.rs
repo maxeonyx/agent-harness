@@ -30,7 +30,7 @@ use harness_core::call::BACKGROUND_SAYS;
 use harness_core::call::Outcome as CallOutcome;
 pub use harness_core::call::{BACKGROUND, WAIT};
 use harness_core::call::{Call, Caller, Owner, RUN, SUMMARY, Until, Wait};
-use harness_core::context::Rendered;
+use harness_core::context::{Entry, Rendered};
 use harness_core::delivery::Content;
 use harness_core::id::{CALL, CallId, Digest, LimbId, TaskId, Timestamp, ValueId, canonical};
 use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
@@ -39,7 +39,7 @@ use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
 pub use harness_core::task::SPAWN;
-use harness_core::task::{Called, OPEN_CHAT, Outcome, Phase, Scope, Task};
+use harness_core::task::{Called, Mode, OPEN_CHAT, Outcome, Phase, Scope, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
@@ -248,13 +248,26 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
             }
         }
     });
+    let (whom, to) = match facing {
+        true => (
+            "Tell Max, or an agent, something now, without waiting for it, while your work goes on. \
+To `max`: the answer to something he asked, as soon as you know it, or what would change what he does now, in a line \
+or two he can read without the page, saying so if it is unchecked. He sees it at once, below the page. \
+To an agent: one that",
+            "`max`, an agent's name or task id, or `owner` for the agent that started you.",
+        ),
+        false => (
+            "Tell an agent something now, without waiting for it: one that",
+            "Its name or task id, or `owner` for the agent that started you.",
+        ),
+    };
     let message = json!({
         "name": MESSAGE,
-        "description": "Tell an agent something now, without waiting for it: one that is waiting reads it at once, and one that is working in about half a minute. You can reach the agent that started you, the agents you started, and, in a chat with Max, his other chats. From the agent that started you it is instructions; from any other, a report or a request. Message what it needs before it would otherwise hear from you, and send no acknowledgements. To hear back, `wait`.",
+        "description": format!("{whom} is waiting reads it at once, and one that is working in about half a minute. You can reach the agent that started you, the agents you started, and, in a chat with Max, his other chats. From the agent that started you it is instructions; from any other, a report or a request. Message what it needs before it would otherwise hear from you, and send no acknowledgements. To hear back, `wait`."),
         "input_schema": {
             "type": "object",
             "properties": {
-                "to": { "type": "string", "description": "Its name or task id, or `owner` for the agent that started you." },
+                "to": { "type": "string", "description": to },
                 "words": { "type": "string" },
                 "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max:…`) to hand on verbatim." }
             },
@@ -1181,13 +1194,69 @@ fn landed(state: &State, owner: &Task, input: &Value) -> Vec<(String, CallId)> {
         .collect()
 }
 
-/// What a `message` asks for: the task it tells, its words, the Max's words
-/// it hands on, and what its call says.
-pub struct Telling {
-    pub to: TaskId,
-    pub words: String,
-    pub quotes: Vec<ValueId>,
-    pub said: String,
+/// What a `message` asks for.
+pub enum Telling {
+    /// Words for Max, in the agent's chat with him. The call holds them, so
+    /// nothing else is stated: his page draws them from it ([`told`]).
+    Max,
+    /// Words for the task `to`, Max's words handed on with them, and what the
+    /// call says.
+    Agent {
+        to: TaskId,
+        words: String,
+        quotes: Vec<ValueId>,
+        said: String,
+    },
+}
+
+/// What a `message` to Max says.
+pub const TOLD: &str =
+    "Max has it in the chat. Give it on your page too, corrected if your work changes it.";
+
+/// Whom a `message` names to tell Max.
+pub const HIM: &str = "max";
+
+/// What the agent of the chat `task` has told Max since `after`, oldest first:
+/// each call and its words. It reads the chat back from its head only as far
+/// as that, through any compaction.
+pub fn told(
+    state: &State,
+    value: &dyn Fn(ValueId) -> Option<Vec<u8>>,
+    task: &Task,
+    after: Timestamp,
+) -> Vec<(CallId, String)> {
+    let mut told = Vec::new();
+    let mut at = task.head();
+    while let Some(entry) = at {
+        at = match state.compacted(entry) {
+            Some(replaced) => Some(replaced.from),
+            None => state.entry(entry).and_then(Entry::parent),
+        };
+        let Some(response) = state.response(entry) else {
+            continue;
+        };
+        if response.sent.at <= after {
+            break;
+        }
+        for id in response.calls.iter().rev() {
+            // A program's words are its agent's.
+            let within = state.call(*id).into_iter().flat_map(|r| r.calls.iter());
+            let found = std::iter::once(id).chain(within).filter_map(|id| {
+                let record = state.call(*id)?;
+                if record.call.tool != MESSAGE
+                    || !matches!(record.outcome(), Some(CallOutcome::Completed(_)))
+                {
+                    return None;
+                }
+                let input: Value = serde_json::from_slice(&value(record.call.input)?).ok()?;
+                (input["to"] == HIM).then(|| Some((*id, input["words"].as_str()?.to_owned())))?
+            });
+            let found: Vec<_> = found.collect();
+            told.extend(found.into_iter().rev());
+        }
+    }
+    told.reverse();
+    told
 }
 
 /// How `to`, a name or a task id, finds `task`.
@@ -1210,7 +1279,8 @@ pub fn now_called(task: &Task, name: &str) -> Option<String> {
 /// one that has finished, then one called that now before one that was, or
 /// else the one agent of running background work that goes by it. A name
 /// that matches no kin fails saying who can be reached; one that
-/// matches several live ones lists their ids.
+/// matches several live ones lists their ids. The agent of a chat with Max
+/// names him [`HIM`]; a fork of it leaves telling him to its source.
 pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let to = value["to"]
@@ -1232,6 +1302,12 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
             .collect::<Result<_, String>>()?,
         _ => return Err("`quotes` must be a list of labels".into()),
     };
+    if to == HIM && from.mode == Mode::UserFacing {
+        return Ok(Telling::Max);
+    }
+    if to == HIM && state.faces_max(from.id) {
+        return Err("Only the agent you are a step of tells Max: put it in your result.".into());
+    }
     let kin: Vec<(&Task, Kin)> = (state.tasks())
         .filter_map(|t| Some((t, state.kin(from.id, t.id)?)))
         .collect();
@@ -1273,7 +1349,7 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
             recipient.name
         ));
     }
-    Ok(Telling {
+    Ok(Telling::Agent {
         to: recipient.id,
         words: words.to_owned(),
         quotes,

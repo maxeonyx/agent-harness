@@ -43,7 +43,7 @@ The words the vision, the plan and Max use, and what the code calls each. A cell
 | Request | One call to the model. | `model_call::ModelCall` |
 | Call | One tool call. | `call::Call` |
 | Scope | The set of tasks a spawn starts. In a foreground spawn the parent makes no further decision until every result is in; in a background spawn it carries on and joins later. | `task::Scope`, owned by its spawn call |
-| Message, watch | The two relationships between tasks that own nothing. A message is words delivered to a live task. A watch wakes a task when work it doesn't own settles or is abandoned; one that would close a circle of waits is refused. | A message is `message::Message`; a watch is not built. |
+| Message, watch | The two relationships between tasks that own nothing. A message is words delivered to a live task, or to Max from the agent he talks with, which he sees below its page. A watch wakes a task when work it doesn't own settles or is abandoned; one that would close a circle of waits is refused. | A message is `message::Message`; a watch is not built. |
 | Hold | Using a resource (a clone, a tab, a dev server) without owning it; the resource is cleaned up after its last holder ends. | Not built. |
 | Fork | A child agent that starts from its parent's context, sharing its cache, and returns its last message. Or a chat Max starts from what another of his knows, which is then a chat of its own. | `task::Origin::Fork` |
 | Compaction | An agent starting its context again from a new root with only what it brings, and carrying on as the same agent, or ending its turn with its report. Not "handover": Max, "It is too othering". | `task::Compaction` |

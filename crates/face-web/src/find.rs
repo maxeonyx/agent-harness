@@ -10,9 +10,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use harness_core::context::{Entry, EntryId, Role};
 use harness_core::id::{TaskId, Timestamp, ValueId};
+use harness_core::message::MESSAGE;
 use harness_core::state::{State, Waiting};
 use harness_program::history::{Index, LIMIT, Log};
 use harness_program::letters::bare;
+use harness_program::meta;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -188,6 +190,12 @@ fn said(
             "thinking" => found(At::Thought, None, text("thinking")),
             "tool_use" | "server_tool_use" => {
                 let (id, name, mut input) = (text("id"), text("name"), block["input"].clone());
+                // What it tells Max is drawn as its words (`log.js`, `toHim`).
+                if name == MESSAGE && input["to"] == meta::HIM {
+                    words.push_str("\n\n");
+                    words.push_str(input["words"].as_str().unwrap_or_default());
+                    continue;
+                }
                 tools.insert(id.into(), name.into());
                 let inner = (name == "background")
                     .then(|| input.pointer_mut("/input/summary").map(Value::take))

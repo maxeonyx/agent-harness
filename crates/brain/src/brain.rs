@@ -1747,19 +1747,28 @@ waited on nothing: answer, then {}",
             }
         } else if call.tool == message::MESSAGE {
             meta::message(self.state(), &parent, &input).map(|telling| {
-                let text = Bytes::from(telling.words.as_str());
+                let (to, said, told, quotes) = match telling {
+                    meta::Telling::Max => return words(meta::TOLD),
+                    meta::Telling::Agent {
+                        to,
+                        words,
+                        quotes,
+                        said,
+                    } => (to, words, said, quotes),
+                };
+                let text = Bytes::from(said.as_str());
                 let message = message::Message {
                     call: id,
                     words: text.id(),
-                    quotes: telling.quotes,
+                    quotes,
                 };
                 batch.values.push(text);
                 batch.facts.push(Fact::Delivery(Delivery {
                     id: DeliveryId(self.decider.next().event(batch.facts.len() as u32)),
-                    to: telling.to,
+                    to,
                     content: Content::Message(message),
                 }));
-                words(&telling.said)
+                words(&told)
             })
         } else if call.tool == meta::STOP {
             // Moved out of its round, nothing reads what it would wait for.

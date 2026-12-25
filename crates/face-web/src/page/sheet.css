@@ -12,6 +12,10 @@
     background: var(--paper); color: var(--body); border-top: 1px solid var(--line);
     font: 16.5px/1.6 var(--serif);
   }
+  /* What the agent told him since, below the page, as wide and drawn as the
+     history's words are. */
+  .told { max-width: 48rem; margin: 0 auto; padding: 0 1.6em; font-size: 16.5px; }
+  .told:not(:empty) { padding-bottom: 1.4em; }
   /* On a painted window the page is the painting's: no paper, no top rule. */
   #panel.painted .sheet { background: none; border-top-color: transparent; }
   /* What a page change altered, tinted for a moment (sheet.js `flash`):
@@ -52,5 +56,6 @@
   .sheet li.fails::marker { content: "☐  "; color: var(--muted); }
   @media (max-width: 760px) {
     .sheet { padding: 1.4em 1em .6em; font-size: 16px; }
+    .told { padding-inline: 1em; font-size: 16px; }
     .sheet h2 { font-size: 20px; }
   }

@@ -1,7 +1,7 @@
 import { $, diagram, el, fail, leafEl, nextFrame, panel, scrollEl, SLICE, unlinked } from "./base.js";
 import { flight } from "./camera.js";
 import DOMPurify from "dompurify";
-import { reconcile, shrunk } from "./log.js";
+import { passage, reconcile, shrunk } from "./log.js";
 import { detailOf } from "./map.js";
 import { closeup, reopen } from "./closeup.js";
 
@@ -26,6 +26,9 @@ import { closeup, reopen } from "./closeup.js";
 // with his selection, the folds he opened and the picture he is pressing; and
 // it tints for a moment what it drew.
 const sheetEl = $(".sheet", panel);
+// What its agent has told Max since he was shown the page, below it: his
+// next page takes its place, and the history above has it where it was said.
+const toldEl = $(".told", panel);
 // A press on a picture fills the window with it; one that asks the browser for
 // a tab still gets one. The reply box keeps the focus, if it has it.
 const pictureAt = (e) => e.target.closest(".picture > a, .pictures > a");
@@ -47,6 +50,7 @@ export function renderSheet(t) {
   leafEl.hidden = !p;
   if (!p) { clearSheet(); reopen(sheetEl, t.id); return false; }
   // A row is replaced only when its value is, so the same page is the same object.
+  reconcile(toldEl, (detailOf(t.id).told ?? []).map((m) => [m.call, () => passage(m.words)]));
   const { task, page } = sheetEl;
   if (task !== t.id || page !== p) {
     if (task !== t.id) clearSheet();
@@ -71,6 +75,7 @@ export function renderSheet(t) {
 export function clearSheet() {
   sheetEl.task = sheetEl.page = growing = null;
   sheetEl.replaceChildren();
+  toldEl.replaceChildren();
 }
 // Each block of a page by what it says, and what draws it (`reconcile`).
 const keyed = (list) => list.map((b) => [JSON.stringify(b), () => block(b)]);

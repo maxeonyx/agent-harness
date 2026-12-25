@@ -826,7 +826,7 @@ function entry(s, into, e, t, before, only) {
   }
   // The assistant's turn: its words read as prose; its tool uses as steps.
   closeGroup(s);
-  for (const b of joined(blocks)) {
+  for (const b of joined(blocks.map(toHim))) {
     if (b.type === "thinking") {
       if (!b.thinking) continue;
       const d = el("details", "thought"); d.dataset.of = e.id; d.append(el("summary", null, b.thinking.trim()));
@@ -834,12 +834,7 @@ function entry(s, into, e, t, before, only) {
       (s.group ? s.group.el : into).append(d);
     } else if (b.type === "text") {
       closeGroup(s);
-      const p = cited(markdown(b.text || ""));
-      p.classList.add("entry");
-      const copy = icon("copy", "copy", "Copy");
-      copy.onclick = () => copied(copy, b.text || "", richly(b.text || ""));
-      p.append(copy);
-      into.append(p);
+      into.append(passage(b.text || ""));
     } else if (b.type === "tool_use" || b.type === "server_tool_use") {
       step(s, into, b, t);
     } else if (b.type === "web_search_tool_result" || b.type === "web_fetch_tool_result") {
@@ -857,6 +852,19 @@ function entry(s, into, e, t, before, only) {
     // A turn of only tools keeps its timing on its last step, so a folded group shows one.
     (s.group ? s.group.rows[s.group.rows.length - 1] : into).append(meta);
   }
+}
+
+// What an agent tells Max with `message` is its words, like any it writes
+// him; `find.rs` (`said`) searches it as that.
+const toHim = (b) => b.type === "tool_use" && b.name === "message" && b.input?.to === "max" ? { type: "text", text: `\n\n${b.input.words}` } : b;
+// An agent's words to Max.
+export function passage(text) {
+  const p = cited(markdown(text));
+  p.classList.add("entry");
+  const copy = icon("copy", "copy", "Copy");
+  copy.onclick = () => copied(copy, text.trim(), richly(text));
+  p.append(copy);
+  return p;
 }
 
 // The root, marked up, as one folded block like a round of tool calls: the
@@ -1945,12 +1953,13 @@ function announce(nodes) {
 }
 // How many turns came at the live end while Max was not at it, on a
 // button that takes him there: to the end of the scroll, or with a page
-// below the chat, to the end of the chat.
+// below the chat, to the end of the chat, and first to what the agent told
+// him below the page, if he isn't there.
 const news = pane.appendChild(el("button", "news"));
 news.type = "button";
 news.hidden = true;
 news.onclick = () => {
-  if (leafEl.hidden) toBottom();
+  if (leafEl.hidden || !endShown() && $(".told", leafEl).childElementCount > 0) toBottom();
   else glide(() => passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" })));
 };
 function unseen(s, n) {

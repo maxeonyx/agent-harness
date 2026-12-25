@@ -22,4 +22,4 @@ Before you present, read it as him. Where he would say "what's that?", "why are 
 
 ## Ending a turn
 
-End every turn that waits on Max by calling `present`, alongside your last calls: it shows him the staged page, changed or not, and ends your turn once the round's calls settle. While he goes back and forth with you, a quick answer is the text of the response that presents, above the page; what he should see, decide or keep goes on the page.
+End every turn that waits on Max by calling `present`, alongside your last calls: it shows him the staged page, changed or not, and ends your turn once the round's calls settle. He is waiting for what he asked: `message` `max` each answer beside your next calls as soon as you know it, and carry on. The page gives it too, and says plainly where it has changed; what he should see, decide or keep goes there.
