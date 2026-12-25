@@ -8,7 +8,9 @@
 #   (c) chat C, read from the middle of its page, edits it: the view stays
 #       where it was on the page, and the changed block flashes;
 #   (d) chat C streams a long reply while Max reads its page: the view
-#       stays where it was on the page.
+#       stays where it was on the page;
+#   (e) then presents his next page, none of it the same: it is shown from
+#       its top.
 # How the page's top holds a scroll up and lets one down by is
 # demos/one-scroll's. Prints each measure (the page's top less the last
 # entry's bottom; the view's top less the page's), and screenshots into
@@ -88,18 +90,24 @@ wait_for() { for _ in $(seq 1 120); do grep -q "$1" "$out" && return; sleep 0.5;
 drive page --timeout 90 --size 1280x900 open "$c" wait ".sheet h2" sleep 2500 \
   eval "$mid" sleep 500 $(m c0 "$rel") eval '"edit-now"' \
   wait ".sheet .flash" sleep 250 shot "$shots/flash.png" $(m c1 "$rel") eval '"stream-now"' \
-  text "Line 5 of 60" $(m d0 "$rel") text "Line 60 of 60" sleep 500 $(m d1 "$rel") \
+  text "Line 5 of 60" $(m d0 "$rel") text "Line 60 of 60" sleep 500 $(m d1 "$rel") eval '"next-now"' \
+  text "The next page" sleep 500 shot "$shots/next.png" $(m e1 "$rel") \
   >"$out" 2>&1 &
 run=$!
 wait_for '"edit-now"' && drive say "$c" "tool run {\"program\": \"const text = await read({ path: 'page:staged' }); await write({ path: 'page:staged', content: text.replace('Paragraph 12 of the page', () => 'Paragraph 12 of the page, edited while Max read it,') });\"}
 tool present {}" >/dev/null
 wait_for '"stream-now"' && drive say "$c" "slow 60 long 60" >/dev/null
+wait_for '"next-now"' && drive say "$c" "tool write $(jq -cn --arg body "## The next page
+
+$(sed 's/Section/Part/; s/Paragraph/Finding/' <<<"$body")" '{path: "page:staged", content: $body}')
+tool present {}" >/dev/null
 wait "$run" || { echo "FAIL: the desktop run stopped early: $(grep -m1 '^failed at' "$out")"; failed=1; }
 o=$(<"$out")
 check "(c) before the edit, view less page top" "$(get c0 "$o")" ge 100
 check "(c) after the edit, view less page top" "$(get c1 "$o")" near "$(get c0 "$o")"
 check "(d) while 60 lines stream above" "$(get d0 "$o")" near "$(get c1 "$o")"
 check "(d) once they have streamed" "$(get d1 "$o")" near "$(get c1 "$o")"
+check "(e) on his next page, view less page top" "$(get e1 "$o")" near 0
 
 echo "shots in $shots"
 exit "$failed"

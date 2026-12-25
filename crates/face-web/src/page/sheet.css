@@ -16,6 +16,7 @@
      history's words are. */
   .told { max-width: 48rem; margin: 0 auto; padding: 0 1.6em; font-size: 16.5px; }
   .told:not(:empty) { padding-bottom: 1.4em; }
+  .told:not(:empty)::before { content: "Since this page"; display: block; margin-bottom: .6em; padding-top: 1em; border-top: 1px solid var(--line); font: 13px var(--sans); color: var(--muted); }
   /* On a painted window the page is the painting's: no paper, no top rule. */
   #panel.painted .sheet { background: none; border-top-color: transparent; }
   /* What a page change altered, tinted for a moment (sheet.js `flash`):

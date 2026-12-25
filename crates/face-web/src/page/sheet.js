@@ -25,11 +25,12 @@ import { closeup, reopen } from "./closeup.js";
 // what fills the view, then the rest a few blocks at a time. A change to the page
 // draws only the blocks it changed, so what Max reads stays under his eyes,
 // with his selection, the folds he opened and the picture he is pressing; and
-// it tints for a moment what it drew.
+// it tints for a moment what it drew. His next page, most of it new, is shown
+// from its top once nothing he was reading is left, or he had read to the end.
 const sheetEl = $(".sheet", panel);
 // What its agent has told Max since he was shown the page, below it: his
 // next page takes its place, and the history above has it where it was said.
-const toldEl = $(".told", panel);
+export const toldEl = $(".told", panel);
 const told = (t) => detailOf(t.id).told ?? [];
 // A press on a picture fills the window with it; one that asks the browser for
 // a tab still gets one. The reply box keeps the focus, if it has it.
@@ -46,13 +47,15 @@ sheetEl.addEventListener("click", (e) => {
 const landed = new Set();
 
 // Draws `t`'s page, and says whether the card should open at its top
-// (`sheetUnseen`).
+// (`sheetUnseen`): `fresh`, the first time this tab shows this version in
+// full; `next`, when it took the place of a page he was on (`change`).
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
-  if (!p) { clearSheet(); reopen(sheetEl, t.id); return false; }
+  if (!p) { clearSheet(); reopen(sheetEl, t.id); return { fresh: false, next: false }; }
   // A row is replaced only when its value is, so the same page is the same object.
   const { task, page } = sheetEl;
+  let next = false;
   if (task !== t.id || page !== p) {
     if (task !== t.id) clearSheet();
     sheetEl.task = t.id; sheetEl.page = p;
@@ -60,7 +63,7 @@ export function renderSheet(t) {
     // Still being drawn, it goes on from as far as it had come.
     if (growing) growing.all = keyed(list);
     try {
-      if (sheetEl.childElementCount > 0 || landed.has(shown(t.id, p)) || history.state?.look) change(list.slice(0, growing?.n));
+      if (sheetEl.childElementCount > 0 || landed.has(shown(t.id, p)) || history.state?.look) next = change(list.slice(0, growing?.n));
       else begin(list);
     }
     catch (e) {
@@ -71,7 +74,7 @@ export function renderSheet(t) {
   }
   reconcile(toldEl, told(t).map((m) => [m.call, () => passage(m.words)]));
   reopen(sheetEl, t.id);
-  return sheetUnseen(t);
+  return { fresh: sheetUnseen(t), next };
 }
 // The page shown no more, once its card has closed.
 export function clearSheet() {
@@ -105,10 +108,12 @@ function rest() { while (growing) more(); }
 // is. The scroll stays, whatever the browser anchors to, on the first kept
 // block in view, or with none, where it was. A fold he opened that changed is
 // open again. What is new tints, or the page, if it only lost or moved blocks.
+// True if it is his next page rather than this one changed: more than half of
+// it is new, and nothing in his view was kept or he was at the end.
 function change(list) {
   const make = () => reconcile(sheetEl, keyed(list));
-  if (sheetEl.childElementCount === 0) return make();
-  const was = [...sheetEl.children], top = scrollEl.scrollTop, view = scrollEl.getBoundingClientRect();
+  if (sheetEl.childElementCount === 0) { make(); return false; }
+  const was = [...sheetEl.children], top = scrollEl.scrollTop, end = scrollEl.scrollHeight - scrollEl.clientHeight - top < 1, view = scrollEl.getBoundingClientRect();
   const folds = () => [...sheetEl.querySelectorAll("details")], named = (d) => d.firstElementChild.textContent;
   const opened = new Set(folds().filter((d) => d.open).map(named));
   const tops = was.map((c) => c.getBoundingClientRect()).map((r) => r.bottom > view.top && r.top < view.bottom ? r.top : null);
@@ -116,6 +121,7 @@ function change(list) {
   const now = [...sheetEl.children], fresh = now.filter((c) => !was.includes(c));
   for (const d of folds()) if (opened.has(named(d)) && fresh.some((c) => c.contains(d))) d.open = true;
   const at = was.findIndex((c, i) => tops[i] !== null && c.isConnected);
+  if (fresh.length * 2 > now.length && (end || at < 0) && tops.some((t) => t !== null)) return true;
   const to = at < 0 ? top : scrollEl.scrollTop + (was[at].getBoundingClientRect().top - tops[at]) / shrunk();
   if (scrollEl.scrollTop !== to) scrollEl.scrollTop = to;
   const same = now.length === was.length && now.every((c, i) => c === was[i]);
@@ -123,6 +129,7 @@ function change(list) {
     c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash");
     c.addEventListener("animationend", () => c.classList.remove("flash"), { once: true });
   }
+  return false;
 }
 // Each present is landed on once: a new version, or one presented again. He
 // has landed on the one drawn once he can see the tab, and the view is at the

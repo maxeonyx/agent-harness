@@ -10,7 +10,7 @@ import { layer, session } from "./blobs.js";
 import { hoverable } from "./hover.js";
 import { controlsOf, halt } from "./actions.js";
 import { aim } from "./hints.js";
-import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
+import { renderSheet, sheetSeen, sheetUnseen, toldEl, toSheet } from "./sheet.js";
 import { streamed } from "./streamed.js";
 import { staged } from "./health.js";
 import { ranList, running, tell } from "./ran.js";
@@ -503,15 +503,18 @@ export async function renderLog(t) {
   if (logState !== s || s.seen !== seen) return;
   stick(() => drawTail(s, t));
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t)();
-  const end = atEnd, fresh = renderSheet(t), drawn = s.head || !t.head;
+  const end = atEnd, told = toldEl.childElementCount, { fresh, next } = renderSheet(t), drawn = s.head || !t.head;
+  if (end && toldEl.childElementCount > told) unseen(s, 0);
   if (s.at && s.head) {
     s.shown = true;
     s.landing = land(s, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
   } else if (drawn) {
     // Its page can come after its log, on a link still opening: it opens at
     // its top then too, if he is still at the chat's end. A version that comes
-    // while the chat is open leaves him where he is.
-    if (fresh && !s.shown && end) { toSheet(false); atEnd = endShown(); }
+    // while the chat is open leaves him where he is, and his next page is what
+    // its turns were for.
+    if (next || fresh && !s.shown && end) { toSheet(false); atEnd = endShown(); }
+    if (next) unseen(s, 0);
     if (fresh) sheetSeen();
     s.shown ||= tab.answered && tab.asked === null;
   }
@@ -1844,7 +1847,10 @@ function mandateCard(title) {
 let atEnd = true, tall = 0;
 // The same, asked of the layout: for a change the browser has yet to see.
 const endShown = () => scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop < 1;
-new IntersectionObserver((seen) => { atEnd = seen.at(-1).isIntersecting; }, { root: scrollEl }).observe($(".anchor", panel));
+new IntersectionObserver((seen) => {
+  atEnd = seen.at(-1).isIntersecting;
+  if (atEnd && logState && toldEl.childElementCount > 0) unseen(logState, 0);
+}, { root: scrollEl }).observe($(".anchor", panel));
 new ResizeObserver(([e]) => {
   if (atEnd && e.contentRect.height < tall) scrollEl.scrollTop = scrollEl.scrollHeight;
   tall = e.contentRect.height;
@@ -1958,12 +1964,13 @@ function announce(nodes) {
 // How many turns came at the live end while Max was not at it, on a
 // button that takes him there: to the end of the scroll, or with a page
 // below the chat, to the end of the chat, and first to what the agent told
-// him below the page, if he isn't there.
+// him below the page, if he isn't there. What he was told in his view is
+// not new.
 const news = pane.appendChild(el("button", "news"));
 news.type = "button";
 news.hidden = true;
 news.onclick = () => {
-  if (leafEl.hidden || !endShown() && $(".told", leafEl).childElementCount > 0) toBottom();
+  if (leafEl.hidden || !endShown() && toldEl.childElementCount > 0) toBottom();
   else glide(() => passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" })), () => !logState || logState.seeing);
 };
 function unseen(s, n) {
