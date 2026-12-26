@@ -23,11 +23,16 @@
 //! service: restarting the service leaves it running, and
 //! `systemctl --user stop` stops it like any unit. The scope is in the
 //! brain's slice, so what caps the brain caps the limb.
+//!
+//! The scope is named for the limb alone, so a brain on a copy of another's
+//! database, with a state directory of its own, finds that brain's limb in
+//! it: it fails, and leaves that limb and its commands running
+//! ([`elsewhere`]).
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +40,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use harness_core::id::LimbId;
-use harness_runtime::{Cancel, process};
+use harness_runtime::{Cancel, inside, process};
 
 use crate::State;
 use crate::scope::{end, own_slice, user_manager};
@@ -73,7 +78,10 @@ pub fn run(limb: LimbId, start_it: bool) -> Result<ExitCode, String> {
     let until = Instant::now() + ENDING;
     while Instant::now() < until {
         if !state.running() {
-            return Err(state.last_words(from));
+            return Err(format!(
+                "the limb ended; the last thing it said: {}",
+                state.last_words(from)
+            ));
         }
         if UnixStream::connect(state.socket()).is_ok() {
             break;
@@ -131,6 +139,15 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
             // only just starting gets a moment to say it runs.
             thread::sleep(ENDING);
             if !state.running() {
+                if let Some(dir) = elsewhere(limb, &unit, state) {
+                    return Err(format!(
+                        "the limb {limb} already runs for another brain, with its state in {}. \
+                         This brain's database is probably a copy of that one's. Starting the \
+                         limb here would end that one and every command it runs, so this brain \
+                         goes without it",
+                        dir.display()
+                    ));
+                }
                 end(&unit);
                 child = spawn().map_err(failed)?;
             }
@@ -144,6 +161,22 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
         }
         thread::sleep(POLL);
     }
+}
+
+/// The state directory of a `limb` that serves in the scope `unit` from
+/// another directory than `state`, if one does. A limb works in its state's
+/// directory ([`State::enter`]).
+fn elsewhere(limb: LimbId, unit: &str, state: &State) -> Option<PathBuf> {
+    let serve = format!("\0serve\0{limb}\0");
+    let ours = std::fs::canonicalize(state.dir()).ok()?;
+    inside(&format!("{unit}.scope")).into_iter().find_map(|p| {
+        let command = std::fs::read(format!("/proc/{}/cmdline", p.pid)).ok()?;
+        if !String::from_utf8_lossy(&command).contains(&serve) {
+            return None;
+        }
+        let dir = std::fs::read_link(format!("/proc/{}/cwd", p.pid)).ok()?;
+        (dir != ours).then_some(dir)
+    })
 }
 
 /// Kill the limb that listens at `socket` once it has hung, so that the

@@ -170,8 +170,7 @@ impl Cdp {
             said.join().unwrap_or_default()
         };
         match answer {
-            Ok(Some(Ok(Welcome::Ready { product, profile }))) => {
-                errln!("{command}: {product}, the profile {profile}");
+            Ok(Some(Ok(Welcome::Ready { profile, .. }))) => {
                 let cdp = Cdp {
                     link: Mutex::new(Box::new(link)),
                     next: AtomicU64::new(1),
