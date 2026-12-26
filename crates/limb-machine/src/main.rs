@@ -6,6 +6,7 @@
 //!   harness-limb stop LIMB                  end it, and its calls
 //!   harness-limb relaunch UNIT TARGET [--one-way] [-- HARNESS-BRAIN-ARG...]
 //!   harness-limb start UNIT HARNESS-BRAIN ARG...   durably, see relaunch::start
+//!   harness-limb secret-name                `secret-name`, as agents run it (harness_limb_workspace::path)
 //!
 //! `relaunch` says each step on stderr, how it ended last, and exits 0 once the new build has opened and outlived its window, 1
 //! otherwise. After `--`, the new build's command line, as
@@ -36,6 +37,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
 use harness_limb::{Kind, carries_nothing, scope};
+use harness_limb_workspace::path::SECRET_NAME;
 
 mod relaunch;
 use relaunch::{Asked, Ended};
@@ -103,6 +105,7 @@ fn main() -> ExitCode {
             println!("{}", harness_limb_workspace::read_pdf(part));
             return ExitCode::SUCCESS;
         }
+        [SECRET_NAME, rest @ ..] => return harness_limb_workspace::path::secret_name(rest),
         ["relaunch" | "start", ..] => Err(USAGE.into()),
         _ => return harness_limb::main(&args, SETS),
     };

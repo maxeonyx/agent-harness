@@ -16,8 +16,8 @@ use harness_limb::scope::{self, Scope};
 use harness_limb::{Limit, SHUTDOWN};
 use harness_runtime::{Cancel, Ended as TreeEnded, Group, Member};
 
-use crate::nice;
 use crate::trunc::{Truncated, Truncator};
+use crate::{nice, path};
 
 /// How a command ended.
 pub enum Ended {
@@ -170,7 +170,7 @@ pub fn start(
     let spawn = |scope: Option<&Scope>| -> io::Result<(Group, scope::Spawn)> {
         let mut spawn = scope::command("bash".as_ref(), &args, scope, Some(out.try_clone()?))?;
         spawn.command.current_dir(dir);
-        if let Some(path) = nice::path() {
+        if let Some(path) = path::path() {
             spawn.command.env("PATH", path);
         }
         // Git's upkeep of a repository, which it leaves running after a

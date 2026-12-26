@@ -66,6 +66,7 @@ mod files;
 mod git;
 mod keyring;
 mod nice;
+pub mod path;
 mod record;
 mod shell;
 mod tools;
@@ -126,7 +127,7 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
         watched: Mutex::default(),
         files: Mutex::default(),
     };
-    nice::open(&state.join("bin"));
+    path::open(&state.join("bin"));
     // An instance that was killed mid-command left its processes running,
     // each marked with its call's name, in its call's scope.
     match inner.marks.orphans() {

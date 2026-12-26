@@ -183,6 +183,29 @@ fn parse(limb: &str) -> Result<LimbId, String> {
     limb.parse().map_err(|e| format!("the limb {limb}: {e:?}"))
 }
 
+/// `$XDG_STATE_HOME`.
+fn base() -> io::Result<PathBuf> {
+    match std::env::var_os("XDG_STATE_HOME") {
+        Some(dir) if !dir.is_empty() => Ok(PathBuf::from(dir)),
+        _ => {
+            let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("no $HOME"))?;
+            Ok(PathBuf::from(home).join(".local/state"))
+        }
+    }
+}
+
+/// What stands in its place for the limbs of the brain whose database is
+/// `brain`, where another brain's have it.
+fn beside(brain: &Path) -> PathBuf {
+    let mut home = brain.as_os_str().to_owned();
+    home.push("-state");
+    home.into()
+}
+
+fn dir(base: &Path, limb: LimbId) -> PathBuf {
+    base.join("harness/limbs").join(limb.to_string())
+}
+
 /// One limb's state on its host: `$XDG_STATE_HOME/harness/limbs/<limb>`.
 pub struct State {
     dir: PathBuf,
@@ -195,14 +218,18 @@ impl State {
     /// to it, since a socket's path is limited to 107 bytes and the state's
     /// is not.
     pub fn enter(limb: LimbId) -> io::Result<State> {
-        let base = match std::env::var_os("XDG_STATE_HOME") {
-            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-            _ => {
-                PathBuf::from(std::env::var_os("HOME").ok_or_else(|| io::Error::other("no $HOME"))?)
-                    .join(".local/state")
-            }
-        };
-        State::within(&base, limb)
+        State::within(&base()?, limb)
+    }
+
+    /// Where a limb of the brain whose database is `brain` keeps its state on
+    /// this machine, if it has any: [`State::reach`], making and claiming
+    /// nothing.
+    pub fn of(limb: LimbId, brain: &Path) -> io::Result<State> {
+        let mut dir = dir(&base()?, limb);
+        if std::fs::read_link(dir.join("brain")).is_ok_and(|claim| claim != brain) {
+            dir = self::dir(&beside(brain), limb);
+        }
+        Ok(State { dir, home: None })
     }
 
     /// [`State::enter`] it as the brain that [`BRAIN`] names: if another
@@ -222,16 +249,14 @@ impl State {
         if std::fs::read_link(&claim).map_err(failed)? == Path::new(&brain) {
             return Ok(state);
         }
-        let mut home = brain;
-        home.push("-state");
-        let home = PathBuf::from(home);
+        let home = beside(Path::new(&brain));
         let mut state = State::within(&home, limb)?;
         state.home = Some(home);
         Ok(state)
     }
 
     fn within(base: &Path, limb: LimbId) -> io::Result<State> {
-        let dir = base.join("harness/limbs").join(limb.to_string());
+        let dir = dir(base, limb);
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::env::set_current_dir(&dir))
             .and_then(|()| dir.canonicalize())
