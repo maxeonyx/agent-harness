@@ -159,8 +159,10 @@ CREATE TABLE IF NOT EXISTS seed (
 ";
 
 mod shelf;
+mod sweep;
 
 pub use shelf::{Shelf, Written};
+pub use sweep::{Masked, Sweep, masked};
 
 /// The most the write-ahead log keeps on disk once it is written back: a
 /// burst past it gives its space back.
@@ -474,6 +476,26 @@ impl Store {
         Ok(sizes)
     }
 
+    /// Give `value` every value, and then `record` every record's JSON. Each
+    /// is a read of its own, so what is stored meanwhile is given too, and the
+    /// log can be cut.
+    pub fn each(
+        &self,
+        mut value: impl FnMut(ValueId, &[u8]),
+        mut record: impl FnMut(&str),
+    ) -> Result<(), Error> {
+        let mut after = i64::MIN;
+        while let Some((row, ..)) = sweep::next_value(&self.db, after, &mut value)? {
+            after = row;
+        }
+        let mut after = (String::new(), 0);
+        while let Some((at, json)) = sweep::next_record(&self.db, &after)? {
+            record(&json);
+            after = at;
+        }
+        Ok(())
+    }
+
     /// Every record, in `(replica, n)` order, each with the ids of the
     /// values it carries and none of their bytes: a batch comes back with
     /// no `values`, its facts naming them by id as ever.
@@ -620,8 +642,12 @@ impl Store {
         for time in drop {
             remove.execute(params![time.replica.to_string(), time.n])?;
         }
-        let mut value = tx
-            .prepare_cached("INSERT INTO value (id, bytes) VALUES (?, ?) ON CONFLICT DO NOTHING")?;
+        // One already here is the same, unless something was taken out of
+        // either: a redaction lifted since lets it be whole again.
+        let mut value = tx.prepare_cached(
+            "INSERT INTO value (id, bytes) VALUES (?, ?) ON CONFLICT (id) DO UPDATE \
+             SET bytes = excluded.bytes WHERE length(bytes) != length(excluded.bytes)",
+        )?;
         let mut insert = tx.prepare_cached(
             "INSERT INTO record (replica, n, clock, vals, record) VALUES (?, ?, ?, ?, ?)",
         )?;
@@ -735,6 +761,12 @@ pub enum Error {
     Mismatched(PathBuf),
     /// Its values were to be collected, and it is a brain's.
     Seeded,
+    /// Another process still reads the file as it was, so its log can't be cut.
+    Read,
+    /// A file a sweep searches could not be read or replaced.
+    File(PathBuf, std::io::Error),
+    /// A sweep was told to stop.
+    Stopped,
 }
 
 impl Error {
@@ -762,7 +794,10 @@ impl Error {
             | Error::Version { .. }
             | Error::Seed(..)
             | Error::Mismatched(_)
-            | Error::Seeded => false,
+            | Error::Seeded
+            | Error::Read
+            | Error::File(..)
+            | Error::Stopped => false,
         }
     }
 }
@@ -788,6 +823,9 @@ impl fmt::Display for Error {
                 f,
                 "a store with a seed is a brain's, which keeps its values"
             ),
+            Error::Read => write!(f, "something still reads the database as it was"),
+            Error::File(at, error) => write!(f, "{}: {error}", at.display()),
+            Error::Stopped => write!(f, "told to stop"),
         }
     }
 }
@@ -797,12 +835,14 @@ impl std::error::Error for Error {
         match self {
             Error::Sqlite(error) => Some(error),
             Error::Json(error) => Some(error),
-            Error::Entropy(error) | Error::Seed(_, error) => Some(error),
+            Error::Entropy(error) | Error::Seed(_, error) | Error::File(_, error) => Some(error),
             Error::Version { .. }
             | Error::Corrupt(_)
             | Error::Missing(_)
             | Error::Mismatched(_)
-            | Error::Seeded => None,
+            | Error::Seeded
+            | Error::Read
+            | Error::Stopped => None,
         }
     }
 }

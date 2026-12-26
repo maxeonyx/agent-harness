@@ -364,22 +364,34 @@ impl Batch {
     /// Take out what `matcher` finds, as is done to every batch before it is
     /// folded or stored: from its values, which keep their names, and from
     /// what its facts say themselves, such as a chat's name, which is its
-    /// first words. Returns how many facts hold a text and can't be masked
-    /// ([`Unmaskable`]): each is left as it is.
-    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) -> usize {
+    /// first words.
+    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) -> Taken {
+        let mut taken = Taken::default();
         for value in &mut self.values {
-            value.redact(matcher);
+            taken.any |= value.redact(matcher);
         }
-        let mut left = 0;
         for fact in &mut self.facts {
             match fact.masked(matcher) {
-                Ok(Some(masked)) => *fact = masked,
+                Ok(Some(masked)) => {
+                    *fact = masked;
+                    taken.any = true;
+                }
                 Ok(None) => {}
-                Err(Unmaskable) => left += 1,
+                Err(Unmaskable) => taken.left += 1,
             }
         }
-        left
+        taken
     }
+}
+
+/// What [`Batch::redact`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// Whether it took anything out.
+    pub any: bool,
+    /// How many facts hold a text and can't be masked ([`Unmaskable`]): each
+    /// is left as it is.
+    pub left: usize,
 }
 
 /// A fact holds a text to take out, and can't lose it and stay the same fact.

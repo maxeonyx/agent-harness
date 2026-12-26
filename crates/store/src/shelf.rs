@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use harness_core::id::{Digest, Digester, ValueId};
+use harness_core::redaction::Matcher;
 
-use crate::Error;
+use crate::{Error, Sweep};
 
 /// How much of a seed is written between syncs. The filesystem makes one
 /// file's sync wait for another's unsynced bytes, so this bounds how long a
@@ -67,29 +68,47 @@ impl Shelf {
     }
 
     /// Delete every file here but those of the seeds `named`, and one a
-    /// process still writes, until `stop` is set.
-    pub fn sweep(&self, named: &BTreeSet<ValueId>, stop: &AtomicBool) -> Result<(), Error> {
+    /// process still writes, until `stop` is set; and of those named, each
+    /// that holds a text of `keeps_out`. Its row is then no seed. Returns how
+    /// many of those there were.
+    pub fn sweep<M: AsRef<str>>(
+        &self,
+        named: &BTreeSet<ValueId>,
+        keeps_out: Option<&Matcher<M>>,
+        stop: &AtomicBool,
+    ) -> Result<usize, Error> {
         let failed = |e| Error::Seed(self.dir.clone(), e);
         let files = match std::fs::read_dir(&self.dir) {
             Ok(files) => files,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(failed(e)),
         };
+        let mut held = 0;
         let named: BTreeSet<String> = named.iter().map(|id| id.0.to_string()).collect();
         for file in files {
             let file = file.map_err(failed)?;
             if stop.load(Ordering::Relaxed) {
-                return Ok(());
+                return Ok(held);
             }
             let kept = |name: &str| match name.strip_prefix("writing-") {
                 Some(process) => Path::new("/proc").join(process).exists(),
                 None => named.contains(name),
             };
-            if !file.file_name().to_str().is_some_and(kept) {
-                std::fs::remove_file(file.path()).map_err(|e| Error::Seed(file.path(), e))?;
+            if file.file_name().to_str().is_some_and(kept) {
+                let Some(matcher) = keeps_out else { continue };
+                if (Sweep { matcher, stop }.find(&file.path())?).is_empty() {
+                    continue;
+                }
+                held += 1;
+            }
+            match std::fs::remove_file(file.path()) {
+                Ok(()) => {}
+                // A write that ended meanwhile gave its file its name.
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::Seed(file.path(), e)),
             }
         }
-        Ok(())
+        Ok(held)
     }
 
     /// The seed `id` names, or none if its file is not here.

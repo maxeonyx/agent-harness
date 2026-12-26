@@ -114,15 +114,14 @@ impl Print {
     pub const SHORTEST: usize = 8;
 
     /// The prints of `secret`: one for each run of it that can be a print's
-    /// text, so a private key is one a line. Also how many characters are in
-    /// runs that can't be, and would stay where they are.
+    /// text, so a private key is one a line, but for its first and last, which
+    /// every key has. Also how many characters are in runs that can't be, and
+    /// would stay where they are.
     pub fn of(secret: &str) -> (Vec<Print>, usize) {
         let mut left = 0;
         let mut texts = Vec::new();
-        for run in secret
-            .split(|c: char| !(c.is_ascii() && plain(c as u8)))
-            .map(str::trim)
-        {
+        let runs = secret.split(|c: char| !(c.is_ascii() && plain(c as u8)));
+        for run in runs.map(str::trim).filter(|run| !frame(run)) {
             let word = run.as_bytes().first_chunk();
             let Some(word) = word.filter(|_| whole(run.as_bytes())) else {
                 left += run.len();
@@ -156,6 +155,12 @@ impl Print {
 /// Whether `byte` is a character that ends nothing in JSON.
 fn plain(byte: u8) -> bool {
     matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\'
+}
+
+/// Whether `line` begins or ends a key or a certificate:
+/// `-----BEGIN PRIVATE KEY-----`.
+fn frame(line: &str) -> bool {
+    line.starts_with("-----") && line.ends_with("-----")
 }
 
 /// Whether `text`, taken out, leaves whole what is around it: it is
@@ -293,6 +298,12 @@ impl<T> Matcher<T> {
             firsts,
             prints: by_first,
         }
+    }
+
+    /// The length of the longest of the texts.
+    pub fn longest(&self) -> usize {
+        let prints = self.prints.values().flatten();
+        prints.map(|(print, _)| print.length()).max().unwrap_or(0)
     }
 
     /// Every place in `bytes` that holds one of the texts, first to last,

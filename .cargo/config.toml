@@ -4,5 +4,6 @@ rustc-wrapper = "dev/rustc-wrapper"
 
 [env]
 # SQLite's own default is `fsync`, which waits for the file system's journal
-# too (crates/store, "Durability").
-LIBSQLITE3_FLAGS = "-DHAVE_FDATASYNC"
+# too (crates/store, "Durability"). The other lets a redaction clear space the
+# file no longer uses (crates/store, "Redactions").
+LIBSQLITE3_FLAGS = "-DHAVE_FDATASYNC -DSQLITE_ENABLE_DBPAGE_VTAB"

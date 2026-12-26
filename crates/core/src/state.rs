@@ -1145,12 +1145,21 @@ impl State {
                     return Err(Rejected::Exists);
                 }
                 let matcher = redaction.matcher();
-                let named: Vec<(TaskId, String)> = (self.tasks.iter())
-                    .filter_map(|(id, task)| Some((*id, matcher.mask_text(&task.name)?)))
+                let masked = |name: &String| matcher.mask_text(name);
+                let named: Vec<TaskId> = (self.tasks.iter())
+                    .filter(|(_, t)| {
+                        t.formerly
+                            .iter()
+                            .chain([&t.name])
+                            .any(|n| masked(n).is_some())
+                    })
+                    .map(|(id, _)| *id)
                     .collect();
-                for (id, name) in named {
+                for id in named {
                     if let Some(task) = self.tasks.get_mut(&id) {
-                        task.name = name;
+                        for name in task.formerly.iter_mut().chain([&mut task.name]) {
+                            *name = masked(name).unwrap_or_else(|| name.clone());
+                        }
                     }
                 }
                 let redaction = redaction.clone();
@@ -1178,13 +1187,12 @@ impl State {
         Ok(())
     }
 
-    /// Whether `redaction` would take out a name that records go by and no
-    /// id stands for: masked in one, it would be of another tool, role, model
-    /// or directory. To be asked before [`RedactionEvent::Made`] is stated:
-    /// the fold takes in one already stated whatever it finds, since refusing
-    /// it would open the door again.
-    pub fn takes_a_name(&self, redaction: &Redaction) -> bool {
-        let matcher = redaction.matcher();
+    /// Whether a redaction of what `matcher` finds would take out a name that
+    /// records go by and no id stands for: masked in one, it would be of
+    /// another tool, role, model or directory. To be asked before
+    /// [`RedactionEvent::Made`] is stated: the fold takes in one already
+    /// stated whatever it finds, since refusing it would open the door again.
+    pub fn takes_a_name<T>(&self, matcher: &Matcher<T>) -> bool {
         let roles = self.roles.values().flat_map(|role| {
             let own = [&role.name, &role.model];
             own.into_iter().chain(&role.tools)
@@ -1200,12 +1208,12 @@ impl State {
     /// What is kept out of the record, for the door every batch goes through
     /// before it is folded ([`crate::fact::Batch::redact`]). `None` when
     /// nothing is.
-    pub fn keeps_out(&self) -> Option<Matcher<&Mask>> {
+    pub fn keeps_out(&self) -> Option<Matcher<Mask>> {
         if self.redactions.is_empty() {
             return None;
         }
         Some(Matcher::new((self.redactions.values()).flat_map(|r| {
-            (r.redaction.texts.iter()).map(|text| (*text, &r.redaction.mask))
+            (r.redaction.texts.iter()).map(|text| (*text, r.redaction.mask.clone()))
         })))
     }
 
@@ -1213,9 +1221,20 @@ impl State {
     /// never sent, since a command or a file would be given the mask for the
     /// secret it stands for.
     pub fn mask_in(&self, bytes: &[u8]) -> Option<&Mask> {
+        // A model may write any letter of it as `\u…`.
+        let spelt = (bytes.windows(2).any(|at| at == b"\\u"))
+            .then(|| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            .flatten()
+            .map(|json| json.to_string());
+        let bytes = spelt.as_ref().map_or(bytes, |spelt| spelt.as_bytes());
         (self.redactions.values())
             .map(|r| &r.redaction.mask)
             .find(|mask| mask.is_in(bytes))
+    }
+
+    /// Every redaction in force, by the call that made it.
+    pub fn redactions(&self) -> impl Iterator<Item = (CallId, &Redacted)> {
+        self.redactions.iter().map(|(id, r)| (*id, r))
     }
 
     /// The redactions whose sweep has not ended: each is to be run, from the
@@ -3045,6 +3064,11 @@ impl State {
     /// The limb the brain is ([`Host::Brain`]), once it has defined it.
     pub fn brain(&self) -> Option<&Limb> {
         self.limbs.values().find(|l| l.host == Host::Brain)
+    }
+
+    /// Every limb from before limbs were per machine.
+    pub fn legacies(&self) -> impl Iterator<Item = &legacy::Limb> {
+        self.legacy.values()
     }
 
     /// A limb from before limbs were per machine, as its records define it.

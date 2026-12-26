@@ -79,11 +79,14 @@ impl Bytes {
         self.1.is_some()
     }
 
-    /// Take out what `matcher` finds, keeping the value's name.
-    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) {
-        if let Some(masked) = matcher.mask(&self.0) {
-            *self = Bytes(masked, Some(self.id()));
-        }
+    /// Take out what `matcher` finds, keeping the value's name, and return
+    /// whether that was anything.
+    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) -> bool {
+        let Some(masked) = matcher.mask(&self.0) else {
+            return false;
+        };
+        *self = Bytes(masked, Some(self.id()));
+        true
     }
 }
 
