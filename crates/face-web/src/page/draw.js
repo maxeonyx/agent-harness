@@ -18,7 +18,8 @@ import { watch } from "./onscreen.js";
 // everything (#under); the nodes, on one canvas (blobs.js: a blob for each
 // big node, a mark for every other); and, over them in the world, each big
 // node's and running chip's name and the place it is pressed, and the open
-// card. A small dot has no element: a press on the ground finds it (`hitAt`).
+// card. A small dot has no element: a press on the ground finds it (`hitAt`),
+// as it does a fold when the press misses the fold's own.
 // Lines and elements are in the document only `near` the view (camera.js), so
 // what they cost goes by what Max is looking at, not by how much his agents
 // have ever done.
@@ -152,19 +153,23 @@ function dressEl(id, a) {
     set(a.style, "width", `${positions.get(id).w}px`);
     set($(".name", a), "textContent", shortName(t));
   } else {
-    set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
+    set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${n.fold ? SIDE[positions.get(id).name] : ""}${id === openId ? " selected" : ""}${faded}`);
     set($(".name", a), "textContent", n.label);
   }
   if (n?.fold) set(a, "ariaLabel", foldName(n));
 }
+// A fold's class by where the layout put its name: left of it, right, or
+// nowhere, and then it shows while the fold is hovered or focused.
+const SIDE = { [-1]: " left", 0: " unnamed", 1: "" };
 // What a fold says to a screen reader: what it holds, and whether Max has
 // seen it.
 const foldName = (n) => `${shortName(n.t)}: ${n.fold.tasks} finished ${n.fold.tasks === 1 ? "task" : "tasks"}, folded${n.fold.new ? ", not yet seen" : ""}`;
-// Which element a node has: a card, a big node's, a fold's (its name), a
-// running chip's (`work`: card.css styles `.chip`), or none.
+// Which element a node has: a card, a big node's, a fold's (`finished`: its
+// name; card.css styles `.fold`), a running chip's (`work`: and `.chip`), or
+// none.
 function elOf(id) {
   const p = positions.get(id), n = graph.nodes.get(id);
-  return p?.card ? "card" : n?.big ? "big" : n?.fold ? "fold" : n?.kind === "chip" && n.running ? "work" : null;
+  return p?.card ? "card" : n?.big ? "big" : n?.fold ? "finished" : n?.kind === "chip" && n.running ? "work" : null;
 }
 
 // Every node where it is shown now, or only those in `ids`, which moved: the
@@ -242,6 +247,8 @@ function dressMarks() {
       // shows it; an old version's pale; any other the stretch's grey.
       const st = id === n.t.id && isDone(n.t) ? STATES[stateFor(n.t)].col[0] : null;
       look1.set(st ? rgb(...st) : n.old ? OLD : STRETCH, 4); look1[7] = dim;
+      // A fold Max hasn't seen: edged in ink, as its name is.
+      if (n.fold?.new) { look1[3] = 1.5; look1.set(INK, 8); look1[11] = dim; }
     } else if (n.kind === "planned") {
       // A planned join: paper, with a dotted ring.
       look1[3] = 1.3;
@@ -271,7 +278,7 @@ export function hitAt(sx, sy) {
   let best = null, bd = r;
   for (const [id, s] of shown) {
     const n = graph.nodes.get(id);
-    if (!n || n.big || s.card || elOf(id)) continue;
+    if (!n || n.big || s.card || (elOf(id) && !n.fold)) continue;
     const c = centre(s), d = Math.hypot(c.x - x, c.y - y);
     if (d < bd) { bd = d; best = n; }
   }

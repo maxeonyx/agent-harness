@@ -40,7 +40,7 @@
   .node { position: absolute; left: 0; top: 0; color: var(--ink); text-decoration: none; transition: opacity .25s; }
   .node .hit { position: absolute; left: -22px; top: -18px; width: 44px; height: 34px; border-radius: 50%; }
   .node .name { position: absolute; left: 26px; top: -9px; white-space: nowrap; font: 600 12.5px/18px var(--serif);
-    text-shadow: 0 0 2px var(--ground), 0 0 2px var(--ground), 0 0 3px var(--ground), 0 0 4px var(--ground); }
+    -webkit-text-stroke: 4px var(--ground); paint-order: stroke; }
   .node.work .hit { left: -10px; top: -10px; width: 20px; height: 20px; }
   .node.work .name { left: 12.5px; font: 12px/18px var(--sans); color: var(--muted); }
   .node.work.yours .name { color: var(--ink); }
@@ -49,10 +49,16 @@
   /* Max's running work: his orange card, under its gear. */
   .node.work.yours .g { left: -7px; top: -7px; width: 14px; height: 14px; box-sizing: border-box; padding: 2px; border: 1.4px solid var(--yours); border-radius: 3.2px; background: var(--paper); color: var(--yours); }
   /* Finished work folded into its root's dot: its name, in ink and saying
-     `new` while Max hasn't seen it. */
-  .node.fold .hit { left: -8px; top: -8px; width: 16px; height: 16px; }
-  .node.fold .name { left: 7px; font: 12px/18px var(--sans); color: var(--muted); }
-  .node.fold.new .name { color: var(--ink); }
+     `new` while Max hasn't seen it, NAME_AT from its middle (layout.js) on
+     the side with room, or, with none, over whatever is there while the fold
+     is hovered or focused. */
+  .node.finished .hit { left: -9px; top: -11px; width: 18px; height: 22px; }
+  .node.finished .name { left: 9px; font: 12px/18px var(--sans); color: var(--muted); transition: opacity .25s, visibility .25s; }
+  .node.finished.left .name { left: auto; right: 9px; }
+  .node.finished.unnamed .name { opacity: 0; visibility: hidden; pointer-events: none; }
+  .node.finished.unnamed:is(:hover, :focus-visible) { z-index: 1; }
+  .node.finished.unnamed:is(:hover, :focus-visible) .name { opacity: 1; visibility: visible; background: var(--ground); border-radius: 4px; padding: 0 4px; margin-left: -4px; transition: none; }
+  .node.finished.new .name { color: var(--ink); }
   .node.archived.new { padding-right: calc(1.7em + 26px); } /* NEW_ROOM, map.js */
   .node.archived.new::after { content: "new"; position: absolute; right: .6em; top: 50%; transform: translateY(-50%); font: 500 11px var(--sans); color: var(--ink); }
   .node.unmatched { opacity: .12 !important; }
@@ -61,7 +67,7 @@
   .node.archived { display: flex; flex-direction: column; align-items: flex-start; text-align: left; justify-content: center; height: 34px; padding: 0 1.7em 0 .75em; border: 1px solid var(--line); border-radius: 10px; background: rgba(250, 249, 245, .7); }
   .node.archived::before { content: ""; position: absolute; left: -4px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--st); opacity: .6; }
   .node.archived:hover { background: var(--paper); }
-  .node.archived .name { position: static; margin: 0; font: 500 13px/1.2 var(--serif); color: var(--muted); text-shadow: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .node.archived .name { position: static; margin: 0; font: 500 13px/1.2 var(--serif); color: var(--muted); -webkit-text-stroke: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   @keyframes breathe { 50% { opacity: .35; } }
 
   /* What needs Max but is off screen: a pin at the edge, its point toward it. */

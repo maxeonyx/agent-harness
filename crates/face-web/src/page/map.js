@@ -589,17 +589,18 @@ export function remeasure(faces) {
   return true;
 }
 // How far a node reaches, from its centre: across (its label to the right)
-// and along the flow, and where lines meet it.
+// and along the flow, and where lines meet it. A fold's label takes no
+// room: it is a `name`, which the layout draws only where there is some.
 function extent(n) {
-  const r = n.big ? BIG_REACH.side : radius(n), l = n.label;
+  const r = n.big ? BIG_REACH.side : radius(n), l = n.fold ? "" : n.label;
   const lw = l ? measure(l, n.big ? LABEL_FONT : CHIP_FONT) + 7 : 0;
-  return { r, big: !!n.big, lo: r + 3, hi: r + 3 + lw, along: n.big ? 2 * BIG_REACH.side - 6 : 2 * r + (l ? 4 : 0),
+  return { r, big: !!n.big, name: n.fold ? measure(n.label, CHIP_FONT) : 0, unseen: !!n.fold?.new, tasks: n.fold?.tasks ?? 1, lo: r + 3, hi: r + 3 + lw, along: n.big ? 2 * BIG_REACH.side - 6 : 2 * r + (l ? 4 : 0),
     top: n.big ? BIG_REACH.top : r + 2, foot: n.big ? BIG_REACH.foot : r + 3,
     now: (!!n.big && (n.kind !== "planned" || !!n.solid)) || (n.kind === "chip" && n.running),
     planned: n.kind === "planned" && !n.solid };
 }
 
-export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
+export let positions = new Map();   // id -> {x, y, w, h, top, name}: its box laid out, and its name's side; its centre is (x + w / 2, y + top)
 export const shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
 export let routes = new Map();      // "from>to" -> {P, W, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits and `y0` below), with the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
@@ -788,7 +789,7 @@ function place(parts, sigs, was, landed, kept) {
     const dx = x - l.x0;
     if (l.dx !== dx) {
       l.dx = dx;
-      l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - l.y0 - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
+      l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - l.y0 - n.top, w: 2 * r, h: n.top + n.foot, top: n.top, name: q.name }]; });
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);

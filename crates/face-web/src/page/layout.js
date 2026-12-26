@@ -41,14 +41,21 @@
 // between two rows runs flatter than FLAT. Nothing here asks the browser
 // for geometry: sizes come in with the nodes, and lines are points.
 //
+// A small node's name takes no room: once the lines are laid, it goes
+// beside its dot where it hides nothing but a plain stretch of line, or isn't
+// drawn (`Lines.names`).
+//
 // A node: { id, deps, life, light, old, big, r, lo, hi, along, top, foot,
 // now, planned, fork }. `life` names its life, `light` a tool's, `old` an
 // old version's, `fork` a fork's (a copy of its maker's context); `r` is a
 // dot's radius, and a big node reaches `top` above its centre and `foot`
 // below. `lo` and `hi` are how far it reaches left and right of its centre
-// (its label is to the right), `along` how tall it is. `now` is a live
-// node, `planned` one that waits on what it depends on. `time`, if known,
-// is [when it began, when it ended], in ms, the end null while it goes on.
+// (what is always drawn beside it included), `along` how tall it is. `now`
+// is a live node, `planned` one that waits on what it depends on. `time`, if
+// known, is [when it began, when it ended], in ms, the end null while it
+// goes on. `name` is how wide its name is that is drawn only where there is
+// room, 0 for none; `unseen` whether Max hasn't seen it, and `tasks` how
+// many it stands for, which say whose name goes first.
 // Nodes come after everything they depend on.
 
 // An agent's line is LIFE wide, a tool's (`light`) TOOL. A line of a dot's
@@ -79,7 +86,8 @@ const BAG = 4;
 // The flattest a line between two rows runs on average, from upright.
 const FLAT = Math.PI / 3;
 
-// One project laid out: each node's centre, y from the top row, the
+// One project laid out: each node's centre, y from the top row, with the side
+// its name goes (`name`: 1 right, -1 left, 0 not drawn), the
 // present row's y (`y0`), and each edge's line. With the project's Composer from its last layout, only
 // what changed since is recomposed; the picture is the same either way.
 export function layOut(nodes, composer = new Composer()) {
@@ -365,8 +373,8 @@ export class Composer {
     for (const k of this.roots) walk(k, () => at.get(k), 1);
   }
 
-  // The layout: each node's centre, y from the top row, `y0` the present
-  // row's y, and each edge's line (`Lines`). `stats.lines` is its ms, and
+  // The layout: each node's centre, y from the top row, and its name's side,
+  // `y0` the present row's y, and each edge's line (`Lines`). `stats.lines` is its ms, and
   // `stats.routed` how many lines it routed again.
   laid() {
     const t0 = performance.now(), l = this.lines.lay(this.order, this.present);
@@ -675,7 +683,7 @@ class Lines {
       v.y = ys[v.row];
       const was = v.dot;
       v.moved = v.at?.x !== v.x || v.at.y !== v.y || was.r !== n.r || was.big !== n.big || was.top !== n.top || was.foot !== n.foot;
-      if (v.moved) { v.at = { x: v.x, y: v.y }; v.dot = { r: n.r, big: n.big, top: n.top, foot: n.foot }; }
+      if (v.moved) { v.at = { x: v.x, y: v.y, name: 0 }; v.dot = { r: n.r, big: n.big, top: n.top, foot: n.foot }; }
       for (const S of v.slices) S.n = S.l = 0, S.same = true;
     }
     taut(order, E, ys);
@@ -716,9 +724,42 @@ class Lines {
       const o = e.out;
       if (!o || o.P !== e.P || o.W !== e.W || o.gaps !== e.gaps || o.kind !== e.kind) e.out = { key: e.key, from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, gaps: e.gaps };
     }
+    this.names(order);
     return { y0: ys[Math.max(0, present)] ?? 0, at: new Map(order.map((v) => [v.id, v.at])), edges: E.map((e) => e.out), routed };
   }
 
+  // The side each name goes: right of its dot, else left, where it is further
+  // from every other dot than its own, overlaps no other name, and either keeps clear of every line
+  // or lies over lines that only pass through (`plain`), which then run on
+  // beneath it; else none. The clear places go first. Rows stand further
+  // apart than a name is tall, so only a row's own dots and names, and the
+  // lines through it, are ever in the way. A row's names choose in turn: those
+  // Max hasn't seen, then those of more tasks, then the latest to end.
+  names(order) {
+    const rows = new Map();
+    for (const v of order) {
+      if (v.n.name > 0) { if (!rows.has(v.row)) rows.set(v.row, { dots: [], edges: [] }); }
+      else if (v.at.name) v.at = { x: v.x, y: v.y, name: 0 };
+    }
+    for (const v of order) rows.get(v.row)?.dots.push(v);
+    for (const e of this.E) for (let r = e.d.row; r <= e.v.row; r++) rows.get(r)?.edges.push(e);
+    for (const { dots: R, edges } of rows.values()) {
+      const named = R.filter((v) => v.n.name > 0).sort((a, b) => Number(b.n.unseen) - Number(a.n.unseen) || b.n.tasks - a.n.tasks || b.n.time[1] - a.n.time[1] || a.i - b.i);
+      const sides = new Map(), taken = R.map((v) => ({ of: v, x0: v.x - v.n.lo - NAME_APART, x1: v.x + v.n.hi + NAME_APART })), lines = through(edges, R[0].y - NAME_HALF, R[0].y + NAME_HALF);
+      for (const over of [false, true])
+        for (const v of named)
+          for (const side of [1, -1]) {
+            if (sides.has(v)) break;
+            const [x0, x1] = beside(v.x, v.n.name, side);
+            if (taken.some((t) => t.of !== v && t.x0 < x1 && x0 < t.x1)) continue;
+            const met = lines.filter((l) => l.x1 > x0 - NAME_CLEAR && l.x0 < x1 + NAME_CLEAR);
+            if (met.length && !(over && plain(met, v))) continue;
+            sides.set(v, side);
+            taken.push({ of: v, x0, x1 });
+          }
+      for (const v of named) { const side = sides.get(v) ?? 0; if (v.at.name !== side) v.at = { x: v.x, y: v.y, name: side }; }
+    }
+  }
   // A line gone: its crossings undone.
   drop(e, regap) {
     for (const [f, cs] of e.cross) { f.cross.delete(e); for (const c of cs) regap.add(c.under); }
@@ -769,6 +810,38 @@ class Lines {
     }
   }
 }
+// A name `w` wide on `side` of a dot at `x`: from NAME_AT px off the dot's
+// centre (`map.css` puts it there), NAME_HALF px above and below it, and
+// NAME_APART from what other dots reach.
+export const NAME_AT = 9;
+const NAME_HALF = 6, NAME_CLEAR = 2.5, NAME_APART = 8;
+const beside = (x, w, side) => (side > 0 ? [x + NAME_AT, x + NAME_AT + w] : [x - NAME_AT - w, x - NAME_AT]);
+// Each edge's line between two heights, left to right: how far it reaches
+// across there (`x0` to `x1`), and where it comes in and goes out (`top`,
+// `foot`), each null where it ends between them. A line's points run down.
+function through(edges, y0, y1) {
+  const out = [];
+  for (const e of edges) {
+    const P = e.P, l = { e, x0: Infinity, x1: -Infinity, top: null, foot: null };
+    for (let j = 2; j < P.length && P[j - 1] <= y1; j += 2) {
+      const ax = P[j - 2], ay = P[j - 1], bx = P[j], by = P[j + 1];
+      if (by < y0) continue;
+      const at = (y) => (ay === by ? ax : ax + ((bx - ax) * (y - ay)) / (by - ay)), p = at(Math.max(y0, ay)), q = ay === by ? bx : at(Math.min(y1, by));
+      l.x0 = Math.min(l.x0, p, q); l.x1 = Math.max(l.x1, p, q);
+      if (ay <= y0) l.top = p;
+      if (by >= y1) l.foot = q;
+    }
+    if (l.x1 >= l.x0) out.push(l);
+  }
+  return out.sort((a, b) => a.top - b.top || a.e.i - b.e.i);
+}
+// Whether v's name may lie over these lines (`through`, left to right):
+// each only passes through, none its own dot's, no flatter than 45 degrees,
+// and no two meet there, so nothing is hidden but a stretch of plain line.
+const plain = (lines, v) => lines.every(({ e, top, foot }, i) => {
+  const p = lines[i - 1];
+  return top !== null && foot !== null && e.v !== v && e.d !== v && Math.abs(top - foot) <= 2 * NAME_HALF && (!p || (top - p.top > NAME_CLEAR && foot - p.foot > NAME_CLEAR));
+});
 // Whether a crossing at x, y is too near a node both its lines end at.
 const apex = (n, x, y) => Math.hypot(x - n.x, y - n.y) < (n.n.big ? 24 : n.n.r + 10);
 
@@ -1239,8 +1312,8 @@ function after(P, skip) {
 // a result done or not. Solid, so nothing shows through anything.
 export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
 // A project's nodes laid out (by its `composer`, as `layOut`): where each
-// is (`at`), in the project's own frame, with y from its top row and the
-// present row at `y0`; how far it reaches, across from `x0` to `x1` and
+// is and its name goes (`at`), in the project's own frame, with y from its
+// top row and the present row at `y0`; how far it reaches, across from `x0` to `x1` and
 // down to `y1`; any dots it had to misplace (`misplaced`); and each edge's
 // line as drawn, keyed "from>to": its points and widths, gaps, colour, and
 // whether it is dashed, the same object as the composer's last project had
@@ -1253,7 +1326,7 @@ export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#
 export function project(ns, composer = new Composer()) {
   const { misplaced, at, y0, edges } = layOut(ns, composer), by = new Map(ns.map((n) => [n.id, n]));
   let x0 = Infinity, x1 = -Infinity, y1 = y0;
-  for (const n of ns) { const q = at.get(n.id); x0 = Math.min(x0, q.x - n.lo); x1 = Math.max(x1, q.x + n.hi); y1 = Math.max(y1, q.y + n.along / 2); }
+  for (const n of ns) { const q = at.get(n.id); const [l, r] = q.name ? beside(q.x, n.name, q.name) : [q.x, q.x]; x0 = Math.min(x0, q.x - n.lo, l); x1 = Math.max(x1, q.x + n.hi, r); y1 = Math.max(y1, q.y + n.along / 2); }
   const planned = (id) => by.get(id).kind === "planned";
   const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
   const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
@@ -1266,7 +1339,7 @@ export function project(ns, composer = new Composer()) {
     return [e.key, line];
   });
   composer.drawn = drawn;
-  for (const [id, q] of at) q.mark ??= mixed(mixed(text(0, id), q.x), q.y);
+  for (const [id, q] of at) q.mark ??= mixed(mixed(mixed(text(0, id), q.x), q.y), q.name);
   const l = { at, y0, lines, x0, x1, y1, misplaced };
   return { ...l, mark: markOf(l) };
 }
