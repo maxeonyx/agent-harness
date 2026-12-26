@@ -219,8 +219,8 @@ fn already(by: CallId, redacted: &Redacted) -> String {
     let by = by.label();
     match redacted.swept {
         true => format!(
-            "`{by}` took it out, it is kept out of all that is stored since, and the harness's files \
-             have been searched."
+            "`{by}` took it out, it is kept out of all that is stored since, and what the \
+             harness keeps was read again after."
         ),
         false => format!(
             "`{by}` took it out, and it is kept out of all that is stored since. The harness's files \
