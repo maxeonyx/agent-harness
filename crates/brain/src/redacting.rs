@@ -24,7 +24,7 @@
 //!   search --> Swept["RedactionEvent::Swept, with what still holds one"]
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -321,7 +321,10 @@ impl Files {
             let own = file.strip_prefix(beside).unwrap_or(file).as_os_str();
             own.as_encoded_bytes().starts_with(name.as_encoded_bytes())
         });
-        for file in ours.chain(dirs.iter().flat_map(|dir| files(dir))) {
+        // A limb's state may be beside the database too.
+        let ours: BTreeSet<PathBuf> =
+            (ours.chain(dirs.iter().flat_map(|dir| files(dir)))).collect();
+        for file in ours {
             if !searched.files.contains(&file) && !sweep.find(&file)?.is_empty() {
                 searched.left.push(Left::File(file));
             }
@@ -331,9 +334,11 @@ impl Files {
 
     /// Sweep the state of each limb on this machine, and return where they are.
     fn limbs(&self, sweep: &Sweep<Mask>, searched: &mut Searched) -> Result<Vec<PathBuf>, Error> {
+        let failed = |e| Error::File(self.db.clone(), e);
+        let brain = self.db.canonicalize().map_err(failed)?;
         let mut dirs = Vec::new();
         for limb in &self.limbs {
-            let state = harness_limb::State::of(*limb, brain)
+            let state = harness_limb::State::of(*limb, &brain)
                 .map_err(|e| Error::File(limb.to_string().into(), e))?;
             dirs.push(state.dir().to_owned());
             for output in files(&state.dir().join("workspace/outputs")) {
