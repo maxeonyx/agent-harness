@@ -23,6 +23,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 | `read` | Opens anything with a name (below) |
 | `write` | A file, or the agent's page, whole; or its own settings |
 | `find` | Searches what was said |
+| `redact` | Takes a secret out of everything the harness stores, for good |
 | `bash` | Runs a command |
 | `run` | Runs a JavaScript program that calls the agent's other tools |
 | `spawn` | Starts agents: `fork`, `resume`, `start`, and `chat` for an agent that talks with Max |
@@ -53,6 +54,10 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 **`web_search` is the harness's own,** one request to a small model that holds the provider's search (`crates/provider/src/search.rs`). The provider writes its own tool's text, with today's date in UTC, ahead of everything else in a request that holds it. So when every agent held it, each lost its whole cache at midnight UTC, 13:00 in New Zealand: 49 of 54 steps across that hour, and none of 540 across any other (December 2026).
 
 **Citing a call:** a report cites `[call:…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call:…` beside the compaction, like anything else it wants to open with.
+
+**`redact` is called twice.** An agent never writes the secret, so it can't know what its pattern hit until it is told. So the first call changes nothing: it points at the secret, with a pattern and the call or chat to look in, or with the name that `secret-name` prints for one in a file, and answers with a label, how long the secret is, how many places hold it and what stands around it. The second gives the label and `what` it is, and takes it out. Nothing can be taken out that wasn't first counted and shown, and a text in more than 500 places is refused as a word everybody uses. `lift` lets a text be stored again if it was the wrong one; what was taken out stays out.
+
+Once a text is redacted, a call to a machine whose input holds its mask is refused. Otherwise an agent that reads a file through the harness, changes a line and writes it back would put the mask where the real secret was.
 
 **Bash output is cut by size alone:** up to 32 KiB is shown whole. With the limit at 16 KiB, agents went back for what was cut so often that showing it is cheaper; with it at 64 KiB, results over 32 KiB cost two to three times what they saved, being read again at every later request (45 of them, 23 Dec 2026).
 

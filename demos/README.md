@@ -30,6 +30,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 |---|---|---|
 | open (`node demos/open/open.mjs`) | one `read` and one `write` for files, pages, chats, skills, calls and the web | 2 min |
 | shell (`node demos/shell/shell.mjs`) | an orchestrator works on files with no `bash`, and starts an engineer that has it | 2 min |
+| redact (`node demos/redact/redact.mjs`) | an agent takes a secret out of the harness's history: spread everywhere, taken out, and every file searched for it, through crashes and with somebody reading | 1 min |
 | run (`demos/run/cut.sh`) | a `run` result too long for the context, and reading the rest of it | 10 s |
 | run (`node demos/run/keep.mjs`) | values that last from one `run` to the next: through a failure, brain crashes, a fork, a compaction and a move back, and what is refused | 1 min |
 | limbs-per-machine | three chats in three directories on one limb process, each agent in a systemd slice | 30 s |

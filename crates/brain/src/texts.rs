@@ -124,30 +124,21 @@ pub fn read_ahead(index: &Arc<Index>, db: &Path, state: State) {
     });
 }
 
-/// Take what `sweep` finds out of the file beside `db`: delete each text that
-/// holds one, and return whose they were. The next search that wants one
-/// reads its value again.
+/// Delete the file beside `db` if it holds what `sweep` finds, and return
+/// which values it is of. What others it held is read again from the next
+/// launch on.
 pub fn forget(db: &Path, sweep: &Sweep<Mask>) -> Result<BTreeSet<ValueId>, Error> {
     let file = File::beside(db);
     let mut held = BTreeSet::new();
-    let all = file.read(&mut |value, text| {
+    let ours = file.read(&mut |value, text| {
         if sweep.matcher.matches(text.as_bytes()).next().is_some() {
             held.insert(value);
         }
     })?;
-    if !all {
-        // Written by other rules, if it is there: nobody reads it.
+    // One written by other rules is read by nobody.
+    if !ours || !held.is_empty() || !sweep.find(&file.at)?.is_empty() {
         file.delete();
-        return Ok(held);
     }
-    let mut db = file.create()?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for value in &held {
-        tx.execute("DELETE FROM said WHERE id = ?", [value.0.0])?;
-    }
-    tx.commit()?;
-    drop(db);
-    sweep.clear(&file.at)?;
     Ok(held)
 }
 

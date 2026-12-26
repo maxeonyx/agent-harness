@@ -3,9 +3,9 @@
 // into it every way a real one does: a chat's first words, which name it, a
 // command that prints it, one whose output is too long to show whole, a file
 // and a picture an agent reads, a program's kept value, a sub-agent's
-// mandate, a search. The agent looks for it with `redact`, which changes
-// nothing, then takes it out, and the demo searches every file the harness
-// keeps for it. The chat then goes on, is compacted, searched and reopened,
+// mandate, a search, a seed of the brain's state. The agent looks for it with
+// `redact`, which changes nothing, then takes it out, and the demo searches
+// every file the harness keeps for it. The chat then goes on, is compacted, searched and reopened,
 // and what prints the token again is stored without it. A second token is
 // taken out with the name `secret-name` gives it, while somebody still reads
 // the database as it was, which keeps old copies in its log: the brain is
@@ -64,10 +64,12 @@ ${tool("bash", { command: "seq 9000; cat env; seq 9000" })}
 ${tool("run", { program: `await keep({ env: await read({ path: "${dir}/env" }) }); return "kept"` })}
 ${tool("spawn", { fork: [{ name: "deployer", mandate: `Deploy with TOKEN=${token}.\nsay Deployed with TOKEN=${token}.\nover` }] })}
 ${tool("find", { words: token })}`);
-await pause(2000); // the search file gathers what it writes
-const spread = holding(token);
-const everywhere = () => [/^brain\.sqlite(-wal)?$/, /^brain\.sqlite-said/].every((f) => holding(token).some((held) => f.test(held)));
-check(`it is all over: ${spread.join(", ")}`, everywhere());
+drive("down"); // which keeps a seed of the state
+drive("up");
+const everywhere = () => [/^brain\.sqlite(-wal)?$/, /^brain\.sqlite-said/, /^brain\.sqlite-seeds/].every((f) => holding(token).some((held) => f.test(held)));
+await say(chat, `Search.\n${tool("find", { words: "for the deploy" })}`);
+for (let i = 0; i < 20 && !everywhere(); i++) await pause(500); // the search file gathers what it writes
+check(`it is all over: ${holding(token).join(", ")}`, everywhere());
 
 const [unknown] = await say(chat, `Look.\n${tool("redact", { secret: "TOKEN=(\\S+)", in: "call:x" })}`);
 check("a place that isn't there is refused, and says so", unknown.includes("No call is labelled"), unknown);

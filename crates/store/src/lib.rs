@@ -30,6 +30,8 @@
 //! values in place. A limb deletes them later, a few at a time
 //! ([`Store::collect`]), since nothing but its records' own load reads them.
 //! The brain keeps every value: its history and its face read them by id.
+//! One that a secret was taken out of keeps its id, so its bytes no longer have
+//! that digest ([`Bytes::held`]).
 //!
 //! # Seeds
 //!
@@ -70,6 +72,32 @@
 //!   keyed by the ID of the build it would go back to, so it deletes every
 //!   seed keyed by a fold, and coming forward again folds every record.
 //!
+//! # Redactions
+//!
+//! A redaction ([`harness_core::redaction`]) takes some texts out of all this,
+//! while the store's own process goes on reading and writing it. [`Sweep`]
+//! has the steps, over a connection of its own:
+//!
+//! 1. [`Sweep::mask`] reads every value and record, and writes back each that
+//!    holds a text with a mask in its place, a row to a transaction. Nothing
+//!    that names a value changes.
+//! 2. [`Sweep::clear`] takes the texts out of the bytes that no row has any
+//!    more: the write-ahead log is cut to nothing, and what is found in the
+//!    file after that is overwritten where it lies, in its page. SQLite's own
+//!    `secure_delete` does most of that as rows are replaced, but not all: a
+//!    page that is rebalanced leaves copies of the rows that moved. Those of
+//!    index pages are keys, such as a record's or a value's id, and those of
+//!    table pages are the start of the row's bytes. Only the log's readers
+//!    can hold it up: a reader that stays for longer than it waits is an
+//!    error, so a sweep never ends with the log uncut.
+//!    A limb's store is small, so it is made anew ([`Sweep::rebuild`]).
+//! 3. [`Shelf::sweep`] deletes each seed that holds one. It is made again
+//!    from the records.
+//! 4. [`Sweep::find`] searches any other file.
+//!
+//! Each step may be cut short anywhere, by a crash or a full disk, and the
+//! whole run again from its start.
+//!
 //! # Across builds
 //!
 //! Only these tables are a boundary between builds: [`VERSION`] says
@@ -78,8 +106,8 @@
 //! word this build lacks loads as [`harness_core::fact::Fact::Unknown`],
 //! and a record this build cannot read otherwise as
 //! [`harness_substrate::Unread`], each kept as it was written, with its
-//! values put back. A build that knows its facts reads it again. No record
-//! is ever rewritten. Nor is `seed` part of the
+//! values put back. A build that knows its facts reads it again. A record is
+//! rewritten only to take a secret out of it. Nor is `seed` part of the
 //! layout: a build from before it never reads it, and one with it adds it
 //! to a file that lacks it, so a relaunch either way opens the file.
 //!
@@ -95,9 +123,10 @@
 //! connections write and write back at the same instant
 //! (<https://sqlite.org/wal.html#walresetbug>). A second connection that only reads the
 //! file (a face reading value bytes, the `sqlite3` shell) never blocks the
-//! writer. Two others may write, each holding the lock for no more than a
-//! row: the login, where a brain keeps it in its own file, and a relaunch's
-//! rehearsal, which names the seed the next build left ([`Store::name`]).
+//! writer. Three others may write, each holding the lock for no more than a
+//! row: the login, where a brain keeps it in its own file, a relaunch's
+//! rehearsal, which names the seed the next build left ([`Store::name`]), and
+//! a sweep.
 //!
 //! [`Storage::commit`] outwaits what passes: a full disk, whichever of the
 //! database's files finds it so, or another process holding the lock. A replica can do nothing it cannot
@@ -162,7 +191,7 @@ mod shelf;
 mod sweep;
 
 pub use shelf::{Shelf, Written};
-pub use sweep::{Masked, Sweep, masked};
+pub use sweep::{Cleared, Masked, Sweep, masked};
 
 /// The most the write-ahead log keeps on disk once it is written back: a
 /// burst past it gives its space back.

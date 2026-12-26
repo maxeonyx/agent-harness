@@ -17,8 +17,8 @@
 //! flowchart TD
 //!   mask["Mask the values and records in the brain's database,<br/>a row at a time, beside the brain's own commits"]
 //!   mask --> clear["Cut its log, and overwrite what is left<br/>in space it no longer uses"]
-//!   clear --> limbs["The same for the store of each limb on this machine,<br/>and mask the whole outputs it keeps"]
-//!   limbs --> said["Forget the masked texts in the search's index and file"]
+//!   clear --> limbs["The same for the store of each limb on this machine, made anew,<br/>and mask the whole outputs it keeps"]
+//!   limbs --> said["Forget the masked texts in the search's index,<br/>and delete its file if it holds one: it is a cache"]
 //!   said --> seeds["Delete the seeds that hold one: the next is written soon"]
 //!   seeds --> search["Search all the other files beside these"]
 //!   search --> Swept["RedactionEvent::Swept, with what still holds one"]
@@ -39,7 +39,7 @@ use harness_core::redaction::{Mask, Matcher, Print, Redaction, RedactionEvent};
 use harness_core::task::Task;
 use harness_program::history::Index;
 use harness_program::redact::{self, Asked, Left};
-use harness_store::{Error, Shelf, Store, Sweep};
+use harness_store::{Cleared, Error, Shelf, Store, Sweep};
 
 use crate::attempt::Acted;
 use crate::brain::{Brain, Event, settled, today, words};
@@ -203,7 +203,7 @@ impl Brain {
                 stop: &stop,
             };
             if !all {
-                if let Err(why) = files.limbs(&sweep) {
+                if let Err(why) = files.limbs(&sweep, &mut Searched::default()) {
                     errln!(
                         "harness-brain: what was redacted may still be in its limb's store: {why}"
                     );
@@ -279,15 +279,32 @@ struct Files {
     index: Arc<Index>,
 }
 
+/// The databases searched already, and what still holds a text.
+#[derive(Default)]
+struct Searched {
+    files: Vec<PathBuf>,
+    left: Vec<Left>,
+}
+
+impl Searched {
+    /// `file`, `cleared` so, with `kept` records that can't lose a text.
+    fn add(&mut self, file: PathBuf, cleared: Cleared, kept: usize) {
+        match cleared {
+            Cleared::Clean => {}
+            Cleared::Row => self.left.push(Left::Kept(file.clone(), kept)),
+            Cleared::Held => self.left.push(Left::File(file.clone())),
+        }
+        self.files.push(file);
+    }
+}
+
 impl Files {
     fn sweep(&self, sweep: &Sweep<Mask>) -> Ended {
-        let mut left = Vec::new();
-        let masked = sweep.mask(&self.db)?;
-        if !sweep.clear(&self.db)? {
-            left.push(Left::Kept(self.db.clone(), masked.left));
-        }
-        let (dirs, kept) = self.limbs(sweep)?;
-        left.extend(kept);
+        let mut masked = sweep.mask(&self.db)?;
+        let mut searched = Searched::default();
+        let cleared = sweep.clear(&self.db, &mut masked)?;
+        searched.add(self.db.clone(), cleared, masked.left);
+        let dirs = self.limbs(sweep, &mut searched)?;
         // A look-up may add what it had read before it was masked, so not
         // until the long steps are done.
         self.index.flush();
@@ -305,18 +322,16 @@ impl Files {
             own.as_encoded_bytes().starts_with(name.as_encoded_bytes())
         });
         for file in ours.chain(dirs.iter().flat_map(|dir| files(dir))) {
-            let kept = |l: &Left| matches!(l, Left::Kept(kept, _) if *kept == file);
-            if !left.iter().any(kept) && !sweep.find(&file)?.is_empty() {
-                left.push(Left::File(file));
+            if !searched.files.contains(&file) && !sweep.find(&file)?.is_empty() {
+                searched.left.push(Left::File(file));
             }
         }
-        Ok(left)
+        Ok(searched.left)
     }
 
-    /// Sweep the state of each limb on this machine: where they are, and which
-    /// of their stores still hold a text.
-    fn limbs(&self, sweep: &Sweep<Mask>) -> Result<(Vec<PathBuf>, Vec<Left>), Error> {
-        let (mut dirs, mut left) = (Vec::new(), Vec::new());
+    /// Sweep the state of each limb on this machine, and return where they are.
+    fn limbs(&self, sweep: &Sweep<Mask>, searched: &mut Searched) -> Result<Vec<PathBuf>, Error> {
+        let mut dirs = Vec::new();
         for limb in &self.limbs {
             let state = harness_limb::State::of(*limb, brain)
                 .map_err(|e| Error::File(limb.to_string().into(), e))?;
@@ -329,16 +344,17 @@ impl Files {
                 continue;
             }
             match sweep.mask(&records) {
-                Ok(masked) if !sweep.clear(&records)? => {
-                    left.push(Left::Kept(records, masked.left));
+                Ok(masked) => {
+                    let cleared = sweep.rebuild(&records, &masked)?;
+                    searched.add(records, cleared, masked.left);
                 }
                 // One of another layout is a build's from before, which the
                 // search after says of.
-                Ok(_) | Err(Error::Version { .. }) => {}
+                Err(Error::Version { .. }) => {}
                 Err(why) => return Err(why),
             }
         }
-        Ok((dirs, left))
+        Ok(dirs)
     }
 }
 

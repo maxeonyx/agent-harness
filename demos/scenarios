@@ -28,3 +28,5 @@ compaction
 starts
 # What he says over a picture goes to its agent with the picture he was on.
 talk-about
+# A secret taken out of everything that is stored, with every file searched.
+redact

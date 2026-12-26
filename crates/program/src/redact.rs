@@ -291,6 +291,10 @@ impl Look {
                 for value in values {
                     let bytes = read(value).unwrap_or_default();
                     said(&bytes, &mut |text| {
+                        // Not in the call that gave it.
+                        if text.trim() == pattern.as_str() {
+                            return;
+                        }
                         for found in pattern.captures_iter(text) {
                             if let Some(found) = found.get(1) {
                                 texts.insert(found.as_str().to_owned());
@@ -627,10 +631,11 @@ pub fn swept(left: &[Left]) -> String {
     let searched = "The harness's database and its log, its search file, its saved states and what \
                     its limbs keep on this machine were searched after";
     let searched = match left.is_empty() {
-        true => format!("It is out. {searched}, and none holds it."),
+        true => format!("It is out. {searched}, and none holds it whole."),
         false => format!(
             "It is out of every message, call and output. {searched}, and all of these may still hold \
-             it: {}.",
+             it: {}. What a command prints again meanwhile is cleared from its limb's store some \
+             seconds later.",
             places(left)
         ),
     };

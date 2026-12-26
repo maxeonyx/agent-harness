@@ -21,13 +21,10 @@
 //! ---
 //! flowchart LR
 //!   look["redact, pointing at it:<br/>says what it would take out"] -->|"redact, with the label that gave"| Made
-//!   Made["RedactionEvent::Made<br/>the door is shut: every batch said or included<br/>from here on is masked before it is folded"] --> sweep["The sweep: every stored value and record,<br/>the search file, the seeds, freed space"]
-//!   sweep --> Swept["RedactionEvent::Swept<br/>no file of the harness's holds it"]
+//!   Made["RedactionEvent::Made<br/>the door is shut: every batch said or included<br/>from here on is masked before it is folded"] --> sweep["The sweep: every stored value and record, the log,<br/>freed space, the search file, the seeds, each limb's store"]
+//!   sweep --> Swept["RedactionEvent::Swept<br/>the files were searched after, and the call says what still holds it"]
 //!   Swept -.->|"It was the wrong text:<br/>redact with lift"| Lifted["RedactionEvent::Lifted<br/>the door is open; what was masked stays masked"]
 //! ```
-//!
-//! Nothing states a redaction yet: the `redact` tool and the sweep are still to
-//! be built. What is built reads masked values, and shuts the door.
 //!
 //! The door ([`crate::fact::Batch::redact`]) shuts before the sweep starts,
 //! so nothing gets past it, and the sweep can be run again from the start at
@@ -57,7 +54,8 @@ pub enum RedactionEvent {
     /// These texts are out of the record from here on. Nothing is stored that
     /// holds one, whoever says it again.
     Made(Redaction),
-    /// No file the harness keeps beside its database holds one now.
+    /// The sweep has ended: no value or record that could lose one holds one,
+    /// nor does a file made from them.
     Swept,
     /// It was the wrong text, and may be said and stored again. What was
     /// masked stays masked: the text is gone.
@@ -89,7 +87,8 @@ impl Redaction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redacted {
     pub redaction: Redaction,
-    /// Whether its sweep has ended ([`RedactionEvent::Swept`]).
+    /// Whether its sweep has ended ([`RedactionEvent::Swept`]). Until then
+    /// each launch runs it again, from the start.
     pub swept: bool,
 }
 
