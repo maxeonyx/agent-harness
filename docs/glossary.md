@@ -24,7 +24,7 @@ The words the vision, the plan and Max use, and what the code calls each. A cell
 | Replica | Anything that keeps its own log of records and syncs it with the others: a brain, a limb, a browser tab. One process can host several. | `id::ReplicaId` |
 | Record, fact | One thing that happened, stored in a replica's log: a message sent, a tool call ended, a draft edited. A record carries a fact. | `schema::Record`, `fact::Fact` |
 | Value | Bytes named by the hash they first had: a system prompt, a tool result, a pasted image. Facts name values. Only a redaction changes one, and it keeps its name. | `id::ValueId`, `value::Bytes` |
-| Redaction, mask | A secret taken out of everything the harness stores, and kept out. The mask is the text that stands in its place, and says what was taken out, when and by whom. | `redaction::Redaction`, `redaction::Mask` |
+| Redaction, mask | A secret taken out of everything the harness stores, and kept out. The mask is the text that stands in its place, and says what was taken out, when and by which call. | `redaction::Redaction`, `redaction::Mask` |
 | View | Rows derived from records, such as the task tree a tab shows. Everything a person or an agent sees is one. | `state::State` and its methods; the face's `/view` |
 | Fold | Reading records in order to build the current state. | `schema::Harness` |
 | Durability | How long a kind of fact is kept: never, until processed, current state only, for a context or session, or forever. | Partly: `substrate::Durability` has only `Latest` (current state only) and `Kept` (forever); never-stored data is `Live`. |

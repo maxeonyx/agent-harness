@@ -11,7 +11,8 @@
 //
 // The brain must keep its locks on its database through all that: another
 // process opens it and closes it, as a relaunch does beside the running brain,
-// and nothing said then or after is lost.
+// and nothing said then or after is lost. The limb must keep those on its own,
+// whatever file an agent reads or writes.
 //
 // A second token is taken out with the name `secret-name` gives it, while
 // somebody still reads the database as it was, which keeps old copies in its
@@ -45,7 +46,7 @@ const inBytes = (secret) => files().filter((f) => readFileSync(join(at, f)).incl
 const database = /\.sqlite(-said)?$/, beside = /\.sqlite(-said)?-(wal|shm|journal)$/;
 function holding(secret) {
   const rows = files().filter((f) => database.test(f)).flatMap((f) => {
-    const db = new DatabaseSync(join(at, f), { readOnly: true });
+    const db = new DatabaseSync(join(at, f), { readOnly: true, timeout: 5000 });
     try {
       const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
       return tables.filter(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all().some((row) => Object.values(row).some((v) => (typeof v === "string" || v instanceof Uint8Array) && Buffer.from(v).includes(secret)))).map(({ name }) => `${f}, ${name}`);
@@ -64,13 +65,14 @@ function gone(what, secret) {
   const unused = inBytes(first(secret)).filter((f) => database.test(f) || beside.test(f));
   if (unused.length > 0) console.log(`      (unused space does, in ${unused.join(", ")})`);
 }
-// The locks the brain holds on its database, and on the index of its log.
-function locks() {
-  const pid = readFileSync(join(at, "pid"), "utf8").trim();
-  const held = readFileSync("/proc/locks", "utf8").split("\n").map((l) => l.trim().split(/\s+/)).filter((l) => l[1] === "POSIX" && l[4] === pid);
-  return ["brain.sqlite", "brain.sqlite-shm"].filter((f) => held.some((l) => l[5].endsWith(`:${statSync(join(at, f)).ino}`)));
+// Whether the brain and the limb each hold their locks on their database and
+// on the index of its log: nothing else has either open for long.
+const limb = () => files().find((f) => f.endsWith("limb.sqlite"));
+function locked(when) {
+  const held = readFileSync("/proc/locks", "utf8").split("\n").map((l) => l.trim().split(/\s+/)).filter((l) => l[1] === "POSIX").map((l) => l[5]);
+  const free = ["brain.sqlite", limb()].flatMap((f) => [f, `${f}-shm`]).filter((f) => !held.some((of) => of.endsWith(`:${statSync(join(at, f)).ino}`)));
+  check(`${when}, the brain and the limb still hold their locks on their databases`, free.length === 0, free);
 }
-const locked = (when) => check(`${when}, the brain still holds its locks on its database`, locks().length === 2, locks());
 
 // A picture with the token in its bytes, where a camera writes its notes.
 function picture() {
@@ -104,6 +106,9 @@ await say(chat, `Search.\n${tool("find", { words: "for the deploy" })}`);
 for (let i = 0; i < 20 && !everywhere(); i++) await pause(500); // the search file gathers what it writes
 check(`it is all over: ${held(token).join("; ")}`, everywhere());
 locked("before");
+const own = await say(chat, `Look at those.\n${tool("read", { path: join(at, limb()) })} ${tool("read", { path: join(at, `${limb()}-shm`) })} ${tool("write", { path: join(at, limb()), content: "x" })}`);
+check("an agent can't read or write a database in use as a file", own.every((said) => said.includes("only SQLite can open safely")), own);
+locked("after it tried");
 
 const [unknown] = await say(chat, `Look.\n${tool("redact", { secret: "TOKEN=(\\S+)", in: "call:x" })}`);
 check("a place that isn't there is refused, and says so", unknown.includes("No call is labelled"), unknown);
@@ -145,7 +150,7 @@ relaunch();
 
 const context = async () => (await blocks(chat)).map(words).join("\n");
 check("and nothing said since is lost", (await context()).includes("\nSaid beside a relaunch."), (await context()).slice(-600));
-const mask = /\[redacted \d+ \w+ \d+ by [^\]]*: the demo’s deploy token\]/;
+const mask = /\[redacted \d+ \w+ \d+, call:\w+: the demo’s deploy token\]/;
 check("the chat shows what stands in its place", mask.test(await context()), (await context()).slice(0, 300));
 check("its name does too", mask.test((await get("/view")).rows[`Task:${chat}`]?.Task?.name ?? JSON.stringify((await task("deployer")).name) + (await context())));
 const [again, kept, seen] = await say(chat, `Go on.

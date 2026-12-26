@@ -5,7 +5,7 @@
 //! from it: the output, the message that carried it to the model, the reply
 //! that repeats it, a sub-agent's mandate. A redaction takes the secret's own
 //! text out of all of them and leaves everything around it. Where it was, a
-//! [`Mask`] says that something was taken out, when, by whom and what.
+//! [`Mask`] says that something was taken out, when, by which call and what.
 //!
 //! **A value keeps its name.** A [`ValueId`](crate::id::ValueId) is the digest
 //! of the bytes a value first had. Context entries, records and other
@@ -202,9 +202,11 @@ fn first(text: &[u8; Print::SHORTEST]) -> u16 {
     (u64::from_le_bytes(*text).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as u16
 }
 
-/// What stands where a text was: `[redacted 26 Dec 2026 by fcm-push,
-/// call:49b15b: the phone's Cloudflare token]`. The call is the redaction
-/// itself, which an agent can `read`.
+/// What stands where a text was: `[redacted 26 Dec 2026, call:49b15b:
+/// the phone’s Cloudflare token]`. The call is the redaction itself, which an
+/// agent can `read`. The chat that made it isn't named: a name may be the
+/// chat's first words, which may hold another secret, and a mask goes
+/// wherever this one was.
 ///
 /// It is plain text, so Max's page, an agent's context, a search and a
 /// program all show it with no code of their own. It is made only of
@@ -216,9 +218,8 @@ pub struct Mask(String);
 impl Mask {
     const BEGINS: &str = "[redacted ";
 
-    /// The mask of a redaction made on `day` by the task called `who`, in
-    /// `call`, of `what`.
-    pub fn new(day: &str, who: &str, call: CallId, what: &str) -> Mask {
+    /// The mask of a redaction made on `day`, in `call`, of `what`.
+    pub fn new(day: &str, call: CallId, what: &str) -> Mask {
         let safe = |text: &str, most: usize| -> String {
             let plain: String = (text.chars())
                 .map(|c| match c {
@@ -233,9 +234,8 @@ impl Mask {
             words.join(" ").chars().take(most).collect()
         };
         Mask(format!(
-            "{}{day} by {}, {}: {}]",
+            "{}{day}, {}: {}]",
             Mask::BEGINS,
-            safe(who, 40),
             call.label(),
             safe(what, 120),
         ))

@@ -91,7 +91,7 @@ impl Brain {
             {
                 self.answer_now(id, &already, None)
             }
-            Ok(Asked::Take { label, what }) => match self.redaction(id, task, &label, &what) {
+            Ok(Asked::Take { label, what }) => match self.redaction(id, &label, &what) {
                 Ok(redaction) => {
                     let made = RedactionEvent::Made(redaction);
                     let mut batch = crate::brain::dispatched(id);
@@ -120,14 +120,8 @@ impl Brain {
         self.answer(id, batch)
     }
 
-    /// The redaction that `task` asks for in `call`, or why there is none.
-    fn redaction(
-        &self,
-        call: CallId,
-        task: &Task,
-        label: &str,
-        what: &str,
-    ) -> Result<Redaction, String> {
+    /// The redaction that `call` asks for, or why there is none.
+    fn redaction(&self, call: CallId, label: &str, what: &str) -> Result<Redaction, String> {
         let seen = self.redacting.seen.lock();
         let seen = seen.unwrap_or_else(|e| e.into_inner()).get(label).cloned();
         let texts = seen.ok_or(
@@ -143,13 +137,7 @@ impl Brain {
         if state.takes_a_name(&matcher) {
             return Err(format!("It can't be taken out: {}", redact::NAMES));
         }
-        // A name that is a chat's first words may be cut off in the middle of
-        // it, and the mask goes wherever it was.
-        let who = match holds(&task.name) || task.name.ends_with('…') {
-            true => task.id.to_string(),
-            false => task.name.clone(),
-        };
-        let mask = Mask::new(&today(), &who, call, what);
+        let mask = Mask::new(&today(), call, what);
         // A sweep would find it there again, for ever.
         let of_another = |m: Matcher<Mask>| m.mask_text(mask.as_ref()).is_some();
         if holds(what) || holds(mask.as_ref()) || state.keeps_out().is_some_and(of_another) {

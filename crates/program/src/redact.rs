@@ -607,7 +607,7 @@ pub const LIFTED: &str = "Lifted: the text may be said and stored again. What wa
 `[redacted …]` still stands in its place.";
 
 /// Why a text that would be part of what stands in its place stays.
-pub const MASKED: &str = "What stands in its place, `[redacted …]`, says when, by whom and `what` it is, and would \
+pub const MASKED: &str = "What stands in its place, `[redacted …]`, says when it was taken out and `what` it is, and would \
 hold this text itself, or one taken out before. Say `what` it is in other words. If this text is part of a \
 `[redacted …]`, it is no secret.";
 
