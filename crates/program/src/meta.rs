@@ -35,6 +35,7 @@ use harness_core::delivery::Content;
 use harness_core::id::{CALL, CallId, Digest, LimbId, TaskId, Timestamp, ValueId, canonical};
 use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::message::{Kin, MESSAGE};
+use harness_core::redaction::Mask;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
@@ -1112,6 +1113,16 @@ pub fn stopped(state: &State, values: Values, call: CallId) -> Bytes {
 
 /// What a call says that a `wait` cut short kept from running ([`cut_short`]).
 pub const CUT_SHORT: &str = "Not run: something else ended the `wait` before it. Make this call again if you still want it.";
+
+/// What an agent is told of a call to a machine whose input holds `mask`.
+pub fn masked(mask: &Mask) -> String {
+    format!(
+        "Not run: it holds `{mask}`, which stands where a secret was taken out of the harness's history. The machine would \
+have got those words in place of the secret, and a file you wrote would have lost it. To use the secret, have a command read \
+it from where it is kept. To change a file that has it, change only the rest, with a command such as `sed`. To look for these \
+words themselves, leave some of them out."
+    )
+}
 
 /// Whether a `wait` written before `call` in its response failed, or ended
 /// before its work had landed or its time came, so `call`, which was to come

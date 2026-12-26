@@ -39,7 +39,7 @@ export function classify(text, next) {
   if (page !== null) return { kind: "page error", signature: shape(page[2]), example: `while ${page[1]}: ${page[2]}` };
   const fact = /^\s*[0-9.]+s \S+ {2}(.*)$/.exec(text)?.[1];
   if (fact !== undefined) {
-    // A call's line quotes its input, which may say anything.
+    // A call's line ends in its agent's words on it, which may say anything.
     if (/^.*?'s \S+( `[^`]*`)? made /.test(fact)) return undefined;
     const request = /^.*?: request failed(?:, (\d+))?: (.*)$/.exec(fact);
     if (request !== null) {

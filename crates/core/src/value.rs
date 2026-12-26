@@ -57,15 +57,21 @@ impl Bytes {
         self.1.unwrap_or_else(|| ValueId::of(&self.0))
     }
 
-    /// The value `id`, given the `bytes` a store holds under that name:
-    /// `None` if they are neither the bytes it names nor those with something
-    /// taken out, so the store is damaged. Every reader that checks a value
-    /// against its name checks it here.
-    pub fn held(id: ValueId, bytes: Vec<u8>) -> Option<Bytes> {
+    /// The value `id`, given the `bytes` a store holds under that name, or
+    /// the bytes back if they are neither those it names nor those with
+    /// something taken out, so the store is damaged. Every reader that checks
+    /// a value against its name checks it here.
+    ///
+    /// What was taken out is gone, so damage to a value that holds a mask
+    /// can't be told from the taking out.
+    pub fn held(id: ValueId, bytes: Vec<u8>) -> Result<Bytes, Vec<u8>> {
         if ValueId::of(&bytes) == id {
-            return Some(Bytes(bytes, None));
+            Ok(Bytes(bytes, None))
+        } else if Mask::marks(&bytes) {
+            Ok(Bytes(bytes, Some(id)))
+        } else {
+            Err(bytes)
         }
-        Mask::marks(&bytes).then_some(Bytes(bytes, Some(id)))
     }
 
     /// Whether something has been taken out of them.

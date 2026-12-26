@@ -137,7 +137,7 @@ impl Inner {
         self.marks
             .running(call)
             .map_err(|e| format!("cannot record the command: {e}"))?;
-        let scope = self.scope(call, &running.call.caller, &input.command);
+        let scope = self.scope(call, &running.call.caller);
         // A program sees a failure by its throw alone, and agents write
         // `check | tail -30` in one, whose exit code is `tail`'s.
         let line = match program(&running.call.caller) {

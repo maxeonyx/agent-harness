@@ -26,6 +26,9 @@
 //!   Swept -.->|"It was the wrong text:<br/>redact with lift"| Lifted["RedactionEvent::Lifted<br/>the door is open; what was masked stays masked"]
 //! ```
 //!
+//! Nothing states a redaction yet: the `redact` tool and the sweep are still to
+//! be built. What is built reads masked values, and shuts the door.
+//!
 //! The door ([`crate::fact::Batch::redact`]) shuts before the sweep starts,
 //! so nothing gets past it, and the sweep can be run again from the start at
 //! any time: a launch runs it for each redaction not yet swept

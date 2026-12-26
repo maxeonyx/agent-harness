@@ -211,7 +211,7 @@ fn batch(
                         changed_at,
                         by,
                     })],
-                    values: vec![Bytes(bytes)],
+                    values: vec![Bytes::from(bytes)],
                 }
             }
             Line::Sweep {
@@ -267,7 +267,7 @@ fn batch(
                         by: by.clone(),
                         whose: Default::default(),
                     }));
-                    values.push(Bytes(bytes));
+                    values.push(Bytes::from(bytes));
                 }
                 let last = values.last().map_or(Digest::of(&[]), |b| Digest::of(b));
                 facts.push(Fact::Tail(outside::Tail {

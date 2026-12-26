@@ -394,7 +394,8 @@ impl Store {
     /// Delete some of the values that no record held here names, for about
     /// [`COLLECTING`], and return whether more may be left. Once none is,
     /// the space they leave is given back if it is large and most of the
-    /// file; otherwise later values reuse it.
+    /// file, or else later values reuse it, and the log is cut, so nothing
+    /// deleted can be read from either file.
     ///
     /// Only for a replica whose values are read by nothing but
     /// [`Storage::load`]: a brain reads its own by id, long after, so a
@@ -444,7 +445,7 @@ impl Store {
     }
 
     /// Give the file's free space back, if it is large and most of the
-    /// file: it costs a copy of what is not free.
+    /// file, since it costs a copy of what is not free; and the log's.
     fn shrink(&self) -> Result<(), Error> {
         let pragma = |name| {
             self.db
@@ -452,11 +453,10 @@ impl Store {
         };
         let free = pragma("freelist_count")?;
         if free * pragma("page_size")? > FREE_BYTES && free > pragma("page_count")? / 2 {
-            // The file is cut when the log is written back to it.
-            self.db
-                .execute_batch("VACUUM; PRAGMA wal_checkpoint(PASSIVE)")?;
+            self.db.execute_batch("VACUUM")?;
         }
-        Ok(())
+        // The file is cut when the log is written back to it.
+        Ok(self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?)
     }
 
     /// Every stored value's id and size in bytes, without its bytes.
@@ -505,8 +505,9 @@ fn retain(tx: &Transaction, fold: &str, back: Option<&str>, whole: bool) -> Resu
 }
 
 /// Make each commit on `db` survive a crash of the machine once it
-/// returns.
+/// returns, and what it deletes unreadable in the file.
 fn durable(db: &Connection) -> Result<(), Error> {
+    db.pragma_update(None, "secure_delete", true)?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "journal_size_limit", LOG_BYTES)?;
@@ -531,7 +532,9 @@ impl Store {
         let values = vals.chunks(32).map(|id| {
             let id = digest(id.to_vec())?;
             let bytes = self.value(id)?.ok_or(Error::Missing(id))?;
-            Bytes::held(id, bytes).ok_or(Error::Corrupt("value"))
+            // Damaged bytes go by their own name, so what is said of this one
+            // is refused, and the rest of the records still open.
+            Ok(Bytes::held(id, bytes).unwrap_or_else(Bytes::from))
         });
         match &mut record.what {
             What::Said(batch) => batch.values = values.collect::<Result<_, Error>>()?,

@@ -4,6 +4,7 @@ use harness_core::context::{Entry, EntryId, Role, Root};
 use harness_core::id::ValueId;
 use harness_core::model_call::ModelCall;
 use harness_core::role::Effort;
+use harness_core::value::Bytes;
 
 use crate::content::{acceptable, paired, without_thinking};
 use crate::contract::{MAX_BREAKPOINTS, UNMARKABLE};
@@ -159,12 +160,12 @@ pub fn body(
     }
     let mut bytes = |id: ValueId| {
         let found = value(id).ok_or_else(|| RequestError(format!("no value {id}")))?;
-        if ValueId::of(&found) != id {
-            return Err(RequestError(format!(
+        match Bytes::held(id, found) {
+            Ok(held) => Ok(held.0),
+            Err(_) => Err(RequestError(format!(
                 "the value stored as {id} has another id"
-            )));
+            ))),
         }
-        Ok(found)
     };
     let Root {
         model,

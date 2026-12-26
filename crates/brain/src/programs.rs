@@ -310,14 +310,19 @@ impl Brain {
                 true => Some(Kept::of(&input)).unzip(),
                 false => (None, None),
             };
-            let input = (keeps.as_ref()).map_or_else(|| input.to_string().into(), Kept::bytes);
+            let input: Bytes =
+                (keeps.as_ref()).map_or_else(|| input.to_string().into(), Kept::bytes);
             // One it had made runs what the record says it ran, whatever this
             // build takes its `path` for.
             if let Some(made) = record.calls.get(n).and_then(|c| state.call(*c)) {
                 let ran = made.call.tool.as_str();
-                // Nor however this build writes a value it kept.
-                let same = made.call.input == input.id()
-                    || keeps.is_some_and(|k| k.alike(&Kept::read(&self.value(made.call.input))));
+                // Nor however this build writes a value it kept. Where a
+                // secret was taken out of what it was told, it asks with the
+                // mask, as the record now has what it asked.
+                let same = made.call.input == input.id() || {
+                    let had = self.value(made.call.input);
+                    had == input.0 || keeps.is_some_and(|k| k.alike(&Kept::read(&had)))
+                };
                 if ![ran, open::whole(ran)].contains(&tool.as_str()) || !same {
                     return Err(format!(
                         "run again after a restart, its call {} is `{tool}` {}, where it had been `{}` {}",

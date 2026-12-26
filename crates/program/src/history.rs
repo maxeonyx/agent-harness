@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use crate::letters::{bare, whence};
 use crate::meta;
 use crate::open::{self, opener};
-use crate::render::{blocks, label, text};
+use crate::render::{blocks, label, summary, text};
 use crate::said::{said, to_him};
 
 /// The tool set's name, as roles hold it.
@@ -884,10 +884,7 @@ fn called(state: &State, read: Read, call: CallId) -> Option<String> {
     };
     let values = |v| read(v).unwrap_or_default();
     let input = values(record.call.input);
-    let why = serde_json::from_slice::<Value>(&input)
-        .ok()
-        .and_then(|i| Some(i["summary"].as_str()?.to_owned()))
-        .unwrap_or_else(|| cut(&String::from_utf8_lossy(&input), ASKED));
+    let why = summary(&input).unwrap_or_else(|| cut(&String::from_utf8_lossy(&input), ASKED));
     Some(format!(
         "{} (`{}`{ended}): {why}",
         open::named(&record.call, &values),

@@ -1355,7 +1355,14 @@ impl Brain {
         if let Some(instead) = removed(&call.tool) {
             return self.fail_call(id, instead);
         }
-        let started = meta::started(&call.tool, &self.value(call.input));
+        let input = self.value(call.input);
+        if self.state().resolve(limb) != Some(self.brain)
+            && let Some(mask) = self.state().mask_in(&input)
+        {
+            let said = meta::masked(mask);
+            return self.fail_call(id, &said);
+        }
+        let started = meta::started(&call.tool, &input);
         match (&call.caller, started) {
             (_, Ok(None)) | (Caller::Background { .. } | Caller::Max { .. }, _) => {}
             (Caller::Agent { .. }, Ok(Some(started))) => return self.start(id, started),
@@ -2480,7 +2487,10 @@ you as a message when it settles. {finish}"
     }
 
     /// Say the brain's own batch, or, if the state refuses it, nothing.
-    pub(crate) fn say(&mut self, batch: Batch) -> Acted {
+    pub(crate) fn say(&mut self, mut batch: Batch) -> Acted {
+        if let Some(matcher) = self.state().keeps_out() {
+            batch.redact(&matcher);
+        }
         let started: Vec<Running> = batch.facts.iter().filter_map(starts).collect();
         for running in &started {
             self.feed.start(*running);
@@ -2504,8 +2514,13 @@ you as a message when it settles. {finish}"
 
     /// Include a record from a limb or a tab. A refusal is the replica's to
     /// see, in its standing; it is not a bug.
-    fn include(&mut self, record: Record) {
+    fn include(&mut self, mut record: Record) {
         let from = record.at;
+        if let Said::Said(batch) = &mut record.what
+            && let Some(matcher) = self.state().keeps_out()
+        {
+            batch.redact(&matcher);
+        }
         let facts = match &record.what {
             Said::Said(batch) => batch.facts.clone(),
             Said::Unread(unread) => {
@@ -2589,18 +2604,14 @@ you as a message when it settles. {finish}"
 
     fn log(&self, at: Time, fact: &Fact) {
         let mut line = harness_face_web::describe(self.state(), fact);
-        if let Fact::Call(id, CallEvent::Made(call)) = fact
-            && self
-                .state()
-                .call(*id)
-                .and_then(|c| c.limb)
-                .is_some_and(|l| self.state().resolve(l) != Some(self.brain))
-        {
-            let input = String::from_utf8_lossy(&self.value(call.input))
-                .chars()
-                .take(200)
-                .collect::<String>();
-            line = format!("{line} {input}");
+        // Which call it was, and never its input, which may hold a secret.
+        if let Fact::Call(id, CallEvent::Made(call)) = fact {
+            line = format!("{line} ({})", id.label());
+            if let Some(summary) = render::summary(&self.value(call.input)) {
+                let words: Vec<&str> = summary.split_whitespace().collect();
+                line.push_str(": ");
+                line.extend(words.join(" ").chars().take(200));
+            }
         }
         outln!("{:>7.1}s {at}  {line}", self.elapsed());
     }

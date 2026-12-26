@@ -364,33 +364,38 @@ impl Batch {
     /// Take out what `matcher` finds, as is done to every batch before it is
     /// folded or stored: from its values, which keep their names, and from
     /// what its facts say themselves, such as a chat's name, which is its
-    /// first words.
-    ///
-    /// Facts that would no longer say the same of the same things (a text
-    /// that is also an id) are left as they are.
+    /// first words. A fact that can't be masked ([`Fact::masked`]) is left as
+    /// it is.
     pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) {
         for value in &mut self.values {
             value.redact(matcher);
         }
-        let values = std::mem::take(&mut self.values);
-        let masked = (serde_json::to_string(self).ok())
-            .and_then(|json| matcher.mask_text(&json))
-            .and_then(|json| serde_json::from_str::<Batch>(&json).ok())
-            .filter(|masked| masked.names_as(self));
-        if let Some(masked) = masked {
-            self.facts = masked.facts;
+        for fact in &mut self.facts {
+            if let Some(masked) = fact.masked(matcher) {
+                *fact = masked;
+            }
         }
-        self.values = values;
     }
+}
 
-    /// Whether this says as many facts as `other`, each known to this build
-    /// as `other`'s is and naming the same values: what holds of a batch and
-    /// itself with a text taken out.
-    pub fn names_as(&self, other: &Batch) -> bool {
-        let unknown = |fact: &Fact| matches!(fact, Fact::Unknown(_));
-        self.facts.len() == other.facts.len()
-            && (self.facts.iter().zip(&other.facts))
-                .all(|(a, b)| unknown(a) == unknown(b) && a.values() == b.values())
+impl Fact {
+    /// This with what `matcher` finds taken out of its own words: `None` if
+    /// that is nothing, or if the rest would not be left as it was.
+    ///
+    /// The text may also be part of what is no words: an id, or one of the
+    /// words facts are written in, such as a field's name. Masked, an id
+    /// doesn't parse, and a field is read as missing. So what is read back
+    /// must be, to the letter, what was masked, of the same values.
+    pub fn masked<M: AsRef<str>>(&self, matcher: &Matcher<M>) -> Option<Fact> {
+        if let Fact::Unknown(Unknown(raw)) = self {
+            let masked = RawValue::from_string(matcher.mask_text(raw.get())?).ok()?;
+            return Some(Fact::Unknown(Unknown(masked)));
+        }
+        let json = matcher.mask_text(&serde_json::to_string(self).ok()?)?;
+        let masked: Fact = serde_json::from_str(&json).ok()?;
+        let same = masked.values() == self.values()
+            && serde_json::to_string(&masked).is_ok_and(|again| again == json);
+        same.then_some(masked)
     }
 }
 
@@ -554,6 +559,9 @@ pub enum Rejected {
     /// live agent it started, or another of Max's chats when it is one
     /// ([`crate::message::Kin`]).
     Unreachable,
+    /// It would take a name out of the record: of a role, a model or a tool,
+    /// or a directory agents work in ([`crate::redaction`]).
+    Named,
 }
 
 impl std::fmt::Display for Rejected {
@@ -622,6 +630,9 @@ impl std::fmt::Display for Rejected {
                 "the task would wait on nothing; say something with the change, or abandon it"
             }
             Rejected::Unreachable => "a message to a task its sender cannot reach",
+            Rejected::Named => {
+                "takes out a name the harness goes by: a role's, a model's, a tool's, or a directory's that agents work in"
+            }
         };
         f.write_str(said)
     }

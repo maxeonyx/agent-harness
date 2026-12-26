@@ -193,6 +193,7 @@ impl File {
             .mode(0o600)
             .open(&self.at);
         let db = Connection::open_with_flags(&self.at, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.pragma_update(None, "secure_delete", true)?;
         db.busy_timeout(WRITE_WAIT)?;
         Ok(db)
     }

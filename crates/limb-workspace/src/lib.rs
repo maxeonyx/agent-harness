@@ -1136,13 +1136,9 @@ impl Inner {
     }
 
     /// What a command `call` makes is in the scope `harness-call-<call>`,
-    /// in its agent's slice, described as its agent's.
-    pub(crate) fn scope(
-        &self,
-        call: CallId,
-        caller: &Caller,
-        command: &str,
-    ) -> harness_limb::scope::Scope {
+    /// in its agent's slice, described as its agent's, by its label: systemd
+    /// writes the description to the journal, and a command may hold a secret.
+    pub(crate) fn scope(&self, call: CallId, caller: &Caller) -> harness_limb::scope::Scope {
         let who = match caller.owner() {
             Owner::Max => "Max".to_string(),
             Owner::Task(task) => lock(&self.agents)
@@ -1151,15 +1147,13 @@ impl Inner {
                 .cloned()
                 .unwrap_or_else(|| task.to_string()),
         };
-        let line = command.lines().next().unwrap_or_default();
-        let line: String = line.chars().take(80).collect();
         harness_limb::scope::Scope {
             unit: shell::unit(call),
             slice: Some(match caller.task() {
                 Some(task) => format!("harness-{task}.slice"),
                 None => "harness-max.slice".into(),
             }),
-            description: format!("{who}: {line}"),
+            description: format!("{who}: {}", call.label()),
         }
     }
 }

@@ -269,6 +269,12 @@ pub fn arguments(input: &[u8]) -> Vec<u8> {
     }
 }
 
+/// What a call's agent said it does, if it said ([`call::SUMMARY`]).
+pub fn summary(input: &[u8]) -> Option<String> {
+    let input: Value = serde_json::from_slice(input).ok()?;
+    Some(input[call::SUMMARY].as_str()?.to_owned())
+}
+
 /// What every fresh member of a spawn shares, as its first message: the
 /// brief, then Max's quoted words verbatim, each under its label. The same
 /// bytes for every member, so the same entry and one cache prefix.
