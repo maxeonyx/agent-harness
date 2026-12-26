@@ -15,7 +15,7 @@
 //! entry and directory. Times from another machine are on its clock, so
 //! the order across machines is as good as their clocks agree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use crate::letters::{bare, whence};
 use crate::meta;
 use crate::open::{self, opener};
+use crate::redact::{self, REDACT};
 use crate::render::{blocks, label, summary, text};
 use crate::said::{said, to_him};
 
@@ -66,7 +67,8 @@ const TIMES: usize = 3;
 const INSTRUCTIONS: &str = "`find` searches the harness's chats: every agent's work, and Max's words in them and in other tools. \
 It lists where some words were said, newest first, with when: each chat with the entry they were last said at, and \
 Max's own words under their `max:…` labels; `max_only` narrows it to his words. `read` opens what it lists: a chat by \
-its name or its task's id, up to an entry by that entry's id, and Max's words by their label.";
+its name or its task's id, up to an entry by that entry's id, and Max's words by their label. `redact` takes a secret \
+out of all of it.";
 
 /// A value's bytes, if the store has them.
 pub type Read<'a> = &'a dyn Fn(ValueId) -> Option<Vec<u8>>;
@@ -120,6 +122,7 @@ they were last said at and when, and Max's own words under their labels.",
                 "`max:…`, a label of Max's words: those words in full, with when he wrote them, where, and what he was answering.\n\
 - `chat:NAME`, or a task's or an entry's id: that chat as text, its latest entries up to a page, and where to read on.",
             ),
+            tool(REDACT, redact::DESCRIPTION, redact::properties(), &[]),
         ],
     }
 }
@@ -134,6 +137,8 @@ pub trait Kept: Send + Sync {
     fn text(&self, value: ValueId) -> Option<String>;
     /// Keep one more, without waiting for it.
     fn add(&self, value: ValueId, text: String);
+    /// Wait until every one added is kept.
+    fn flush(&self);
 }
 
 /// Each value's text, [`bare`]; the text as said is read again for the few
@@ -296,6 +301,26 @@ fn results(state: &State, entry: EntryId) -> bool {
     })
 }
 
+/// The chats that hold any of `values`, in what they said themselves or in a
+/// call they made, newest first.
+pub(crate) fn holding<'a>(state: &'a State, values: &BTreeSet<ValueId>) -> Vec<&'a Task> {
+    let said = (own_entries(state).into_iter())
+        .filter(|(_, own)| own.iter().any(|(_, value)| values.contains(value)))
+        .map(|(task, _)| task);
+    let called = state.calls().filter_map(|(_, record)| {
+        let output = record.outcome().and_then(Outcome::seen);
+        let output = output
+            .into_iter()
+            .flat_map(|o| [Some(o.model), o.full, o.value]);
+        let mut held = output.flatten().chain([record.call.input]);
+        (held.any(|value| values.contains(&value))).then(|| record.call.caller.task())?
+    });
+    let tasks: BTreeSet<TaskId> = said.chain(called).collect();
+    let mut tasks: Vec<&Task> = tasks.iter().filter_map(|id| state.task(*id)).collect();
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.created.seq.n));
+    tasks
+}
+
 /// Every value a search may read, those of the newest task first.
 pub fn searched(state: &State) -> Vec<ValueId> {
     let own = own_entries(state).into_iter().rev();
@@ -324,6 +349,20 @@ impl Index {
                 *self.texts() = texts;
             }
         });
+    }
+
+    /// Wait until all it has read is kept.
+    pub fn flush(&self) {
+        if let Some(kept) = &self.kept {
+            kept.flush();
+        }
+    }
+
+    /// Read `values` again when they are next searched: something was taken
+    /// out of them.
+    pub fn forget(&self, values: &BTreeSet<ValueId>) {
+        self.load();
+        self.texts().retain(|value, _| !values.contains(value));
     }
 
     /// Read `values` now, so that a search need not, until [`Index::stop`].
@@ -502,6 +541,51 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
     let [at] = &at[..] else {
         return Err("name one chat, or labels of Max's words".into());
     };
+    let (task, head, others) = place(state, at)?;
+    let mut shown = Vec::new();
+    let mut size = 0;
+    let mut earlier = None;
+    let mut at = None;
+    for (id, entry) in back(state, head) {
+        at = own_date(state, id).or(at);
+        let Entry::Message { message, .. } = entry else {
+            continue;
+        };
+        let body = told(state, read, id, message.content);
+        if body.is_empty() {
+            continue;
+        }
+        if size > 0 && size + body.len() > PAGE {
+            earlier = Some(id);
+            break;
+        }
+        size += body.len();
+        let when = at.map_or_else(|| "undated".to_owned(), local);
+        shown.push((format!("— {} · {when}", message.role.as_str()), body));
+    }
+    shown.reverse();
+    let mut said = format!("{}, up to entry {head}:{others}", chat(state, task));
+    if let Some(e) = earlier {
+        said.push_str(&format!(
+            " its latest {} entries; for earlier ones, read `{e}`.",
+            shown.len()
+        ));
+    }
+    let mut chat = String::new();
+    let mut under = "";
+    for (heading, body) in &shown {
+        if heading != under {
+            chat.push_str(&format!("\n{heading}\n"));
+            under = heading;
+        }
+        chat.push_str(&format!("{body}\n"));
+    }
+    Ok(blocks(&[text(&said), text(chat.trim())]))
+}
+
+/// The chat that `at` names (`chat:NAME`, or a task's or an entry's id), the
+/// entry to read it up to, and what to say of others it could mean.
+pub(crate) fn place(state: &State, at: &str) -> Result<(TaskId, EntryId, String), String> {
     let at = at.strip_prefix("chat:").unwrap_or(at);
     let mut others = String::new();
     let (task, head) = match (at.parse::<TaskId>(), at.parse::<EntryId>()) {
@@ -542,45 +626,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
             (newest.id, head)
         }
     };
-    let mut shown = Vec::new();
-    let mut size = 0;
-    let mut earlier = None;
-    let mut at = None;
-    for (id, entry) in back(state, head) {
-        at = own_date(state, id).or(at);
-        let Entry::Message { message, .. } = entry else {
-            continue;
-        };
-        let body = told(state, read, id, message.content);
-        if body.is_empty() {
-            continue;
-        }
-        if size > 0 && size + body.len() > PAGE {
-            earlier = Some(id);
-            break;
-        }
-        size += body.len();
-        let when = at.map_or_else(|| "undated".to_owned(), local);
-        shown.push((format!("— {} · {when}", message.role.as_str()), body));
-    }
-    shown.reverse();
-    let mut said = format!("{}, up to entry {head}:{others}", chat(state, task));
-    if let Some(e) = earlier {
-        said.push_str(&format!(
-            " its latest {} entries; for earlier ones, read `{e}`.",
-            shown.len()
-        ));
-    }
-    let mut chat = String::new();
-    let mut under = "";
-    for (heading, body) in &shown {
-        if heading != under {
-            chat.push_str(&format!("\n{heading}\n"));
-            under = heading;
-        }
-        chat.push_str(&format!("{body}\n"));
-    }
-    Ok(blocks(&[text(&said), text(chat.trim())]))
+    Ok((task, head, others))
 }
 
 /// What a call names: its `path`, or, as a context from before

@@ -99,6 +99,7 @@ pub fn event(event: &Event) -> &'static str {
         Event::Tab(_) => "hearing a tab",
         Event::Program(..) => "hearing a program",
         Event::Looked(..) => "hearing a look-up",
+        Event::Swept(..) => "hearing a sweep",
         Event::Fetched(..) | Event::Searched(..) => "hearing the web",
     }
 }

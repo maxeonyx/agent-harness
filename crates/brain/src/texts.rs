@@ -18,6 +18,7 @@
 //! may write it as one hands over to the next: SQLite has one writer at a
 //! time, and a value's text is the same whoever read it.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
@@ -29,10 +30,11 @@ use std::thread;
 use std::time::Duration;
 
 use harness_core::id::{Digest, ValueId};
+use harness_core::redaction::Mask;
 use harness_core::state::State;
 use harness_program::history::{self, Index, Kept};
 use harness_program::said::rules;
-use harness_store::Store;
+use harness_store::{Error, Store, Sweep};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 /// How long the reading of it all waits for a lock on it.
@@ -46,18 +48,19 @@ const GATHER: Duration = Duration::from_secs(1);
 pub struct Texts {
     file: Arc<File>,
     /// To the thread that writes.
-    add: Sender<(ValueId, String)>,
+    add: Sender<Added>,
+}
+
+enum Added {
+    Text(ValueId, String),
+    /// Told once all that was added before is written.
+    Flush(Sender<()>),
 }
 
 impl Texts {
     /// The one beside the database `db`.
     pub fn beside(db: &Path) -> Texts {
-        let mut at = OsString::from(db);
-        at.push("-said");
-        let file = Arc::new(File {
-            at: at.into(),
-            told: Once::new(),
-        });
+        let file = Arc::new(File::beside(db));
         let (add, added) = mpsc::channel();
         thread::spawn({
             let file = Arc::clone(&file);
@@ -90,7 +93,14 @@ impl Kept for Texts {
     fn add(&self, value: ValueId, text: String) {
         // The thread has ended if it could not write: this process keeps no
         // more.
-        let _ = self.add.send((value, text));
+        let _ = self.add.send(Added::Text(value, text));
+    }
+
+    fn flush(&self) {
+        let (done, written) = mpsc::channel();
+        let _ = self.add.send(Added::Flush(done));
+        // Or never will be, if the thread has ended.
+        let _ = written.recv();
     }
 }
 
@@ -114,6 +124,33 @@ pub fn read_ahead(index: &Arc<Index>, db: &Path, state: State) {
     });
 }
 
+/// Take what `sweep` finds out of the file beside `db`: delete each text that
+/// holds one, and return whose they were. The next search that wants one
+/// reads its value again.
+pub fn forget(db: &Path, sweep: &Sweep<Mask>) -> Result<BTreeSet<ValueId>, Error> {
+    let file = File::beside(db);
+    let mut held = BTreeSet::new();
+    let all = file.read(&mut |value, text| {
+        if sweep.matcher.matches(text.as_bytes()).next().is_some() {
+            held.insert(value);
+        }
+    })?;
+    if !all {
+        // Written by other rules, if it is there: nobody reads it.
+        file.delete();
+        return Ok(held);
+    }
+    let mut db = file.create()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for value in &held {
+        tx.execute("DELETE FROM said WHERE id = ?", [value.0.0])?;
+    }
+    tx.commit()?;
+    drop(db);
+    sweep.clear(&file.at)?;
+    Ok(held)
+}
+
 struct File {
     at: PathBuf,
     /// Whether a failure has been logged.
@@ -121,6 +158,15 @@ struct File {
 }
 
 impl File {
+    fn beside(db: &Path) -> File {
+        let mut at = OsString::from(db);
+        at.push("-said");
+        File {
+            at: at.into(),
+            told: Once::new(),
+        }
+    }
+
     /// Give `take` every text, and return whether there is a file of this
     /// build's rules.
     fn read(&self, take: &mut dyn FnMut(ValueId, String)) -> rusqlite::Result<bool> {
@@ -152,7 +198,7 @@ impl File {
     }
 
     /// Write what is `added` for as long as any may be.
-    fn write(&self, added: &Receiver<(ValueId, String)>) -> rusqlite::Result<()> {
+    fn write(&self, added: &Receiver<Added>) -> rusqlite::Result<()> {
         while let Ok(first) = added.recv() {
             thread::sleep(GATHER);
             let mut db = self.create()?;
@@ -164,11 +210,22 @@ impl File {
                 )?;
                 tx.pragma_update(None, "user_version", rules())?;
             }
-            for (value, text) in std::iter::once(first).chain(added.try_iter()) {
+            let mut flushes = Vec::new();
+            for added in std::iter::once(first).chain(added.try_iter()) {
+                let (value, text) = match added {
+                    Added::Text(value, text) => (value, text),
+                    Added::Flush(done) => {
+                        flushes.push(done);
+                        continue;
+                    }
+                };
                 tx.prepare_cached("INSERT OR IGNORE INTO said (id, text) VALUES (?, ?)")?
                     .execute(params![value.0.0, text])?;
             }
             tx.commit()?;
+            for done in flushes {
+                let _ = done.send(());
+            }
         }
         Ok(())
     }

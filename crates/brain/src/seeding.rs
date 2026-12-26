@@ -233,7 +233,7 @@ impl Seeding {
                 if let Err(why) = store.tidy(decider.fold(), self.back.as_deref()) {
                     errln!("harness-brain: old seeds of its state stay in its database: {why}");
                 }
-                return self.sweep(store);
+                return self.sweep(decider);
             }
             Work::Writing { n, thread } => (n, thread),
             Work::Sweeping(_) => return,
@@ -257,7 +257,23 @@ impl Seeding {
             Err(_) if job.stop.load(Ordering::Relaxed) => self.failed = Some(Instant::now()),
             Err(why) => self.kept_none(n, &why),
         }
-        self.sweep(store);
+        self.sweep(decider);
+    }
+
+    /// Something was taken out of the state's record: give up a seed being
+    /// written, which may hold it, and keep a new one soon, in place of those
+    /// the sweep deletes.
+    pub fn redacted(&mut self) {
+        if let Some(Job {
+            work: Work::Writing { .. },
+            stop,
+            ..
+        }) = &self.job
+        {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.last = None;
+        self.failed = Some(Instant::now());
     }
 
     /// A seed failed: say so, with what it costs.
@@ -292,9 +308,12 @@ impl Seeding {
     }
 
     /// Start deleting the files here that no seed names: seeds replaced,
-    /// and what a write cut short left.
-    fn sweep(&mut self, store: &Store) {
-        let named = match store.named() {
+    /// and what a write cut short left. Those that hold what was taken out of
+    /// the record go too: the state in memory may hold words of its own (a
+    /// tab's address, say) until it is folded again.
+    fn sweep(&mut self, decider: &schema::Brain<Store>) {
+        let keeps_out = decider.state().keeps_out();
+        let named = match decider.storage().named() {
             Ok(named) => named,
             Err(why) => return errln!("harness-brain: old seeds of its state stay on disk: {why}"),
         };
@@ -305,8 +324,15 @@ impl Seeding {
             started: Instant::now(),
             work: Work::Sweeping(thread::spawn(move || {
                 crate::yield_this_thread();
-                if let Err(why) = shelf.sweep(&named, &stop) {
-                    errln!("harness-brain: old seeds of its state stay on disk: {why}");
+                match shelf.sweep(&named, keeps_out.as_ref(), &stop) {
+                    Ok(0) => {}
+                    Ok(_) => outln!(
+                        "harness-brain: swept a seed of its state, which held what was redacted: until \
+                         one doesn't, a restart folds every record"
+                    ),
+                    Err(why) => {
+                        errln!("harness-brain: old seeds of its state stay on disk: {why}");
+                    }
                 }
             })),
         });

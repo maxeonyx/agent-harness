@@ -14,6 +14,7 @@
 //!   response, and what it is told.
 //! - [`meta`], [`max`], [`web`], [`history`]: the tool sets the brain implements itself,
 //!   their tools and what their calls mean.
+//! - [`redact`]: taking a secret out of all that is stored, for good.
 //! - [`kept`]: what an agent's programs keep for its later ones.
 //! - [`open`]: `read` and `write`, which open what each set gives.
 //!
@@ -41,6 +42,7 @@ pub mod onward;
 pub mod open;
 pub mod page;
 pub mod policy;
+pub mod redact;
 pub mod render;
 pub mod run;
 pub mod said;

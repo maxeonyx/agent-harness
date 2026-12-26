@@ -6,14 +6,14 @@
 export const wanted = String.raw`^(harness-brain|harness-store|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+ {2}.*( request failed| failing: | is past its deadline))`;
 
 // Lines the brain and its limbs write in the ordinary course of things,
-// not errors: shutting down, handing over, keeping a seed, a tab's health report, a limb's
+// not errors: shutting down, handing over, keeping a seed, sweeping what was redacted, a tab's health report, a limb's
 // link ending with its brain, by a reset too; and systemd's account of a
 // relaunch, which hands the unit from one process to the next; and a step of the
 // brain's loop that waited long for the disk or the CPU, or computed for less than
 // a second, which may be the machine's doing (crates/brain/src/laps.rs); and the
 // face refusing a name another site could point here, which tells whoever asked. A limb's `superseded by build` lines are
 // not among them: each says why it cannot move onto the new build.
-const ordinary = /^(harness-brain: (shut down|stopped for good, so its limbs stop too|SIG\w+(: shutting down| again: stopping now)|handed over|kept a seed of its state in |gave up a seed of its state |page health in tab |held up for |the face refused ".*", asked for |everyone waited while it computed for 0\.)|harness-store: .*: stored the record after |limb \S+: (its link ended$|the link: Connection reset by peer |(the limb ended; the last thing it said: )?harness-limb: SIG\w+: shutting down)|\S+\.service: (Sent signal |Supervising process |Consumed ))/;
+const ordinary = /^(harness-brain: (shut down|stopped for good, so its limbs stop too|SIG\w+(: shutting down| again: stopping now)|handed over|kept a seed of its state in |gave up a seed of its state |swept |page health in tab |held up for |the face refused ".*", asked for |everyone waited while it computed for 0\.)|harness-store: .*: stored the record after |limb \S+: (its link ended$|the link: Connection reset by peer |(the limb ended; the last thing it said: )?harness-limb: SIG\w+: shutting down)|\S+\.service: (Sent signal |Supervising process |Consumed ))/;
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {

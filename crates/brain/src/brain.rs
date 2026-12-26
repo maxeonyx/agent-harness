@@ -5,6 +5,7 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use harness_core::build::{BuildId, FoldId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner, Until, Wait};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
-use harness_core::fact::{Batch, Fact, Refusal};
+use harness_core::fact::{Batch, Fact, Refusal, Taken};
 use harness_core::id::{
     CallId, DeliveryId, Digest, LimbId, ModelCallId, ReplicaId, TaskId, Time, Timestamp, ToolUseId,
     ValueId,
@@ -29,6 +30,7 @@ use harness_core::limb::{
 use harness_core::live::Live;
 use harness_core::message;
 use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Usage, Window};
+use harness_core::redaction::{Mask, Matcher};
 use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, TailRows, Todo};
@@ -50,13 +52,16 @@ use harness_provider::{Client, Finished, Found, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
 
+use crate::redacting::Redacting;
 use crate::seeding::Seeding;
-use crate::{looks, programs, roles};
+use crate::{looks, programs, redacting, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::onward::{Onward, onward};
 use harness_program::run::{self, RUN};
 use harness_program::settings::{self, SETTINGS, SETTINGS_READ, SETTINGS_WRITE};
-use harness_program::{carry, filter, history, kept, limit, max, open, page, policy, render, web};
+use harness_program::{
+    carry, filter, history, kept, limit, max, open, page, policy, redact, render, web,
+};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -92,6 +97,8 @@ pub enum Event {
     Program(CallId, programs::Said),
     /// What a look-up found.
     Looked(CallId, looks::Looked),
+    /// How the sweep of some redactions ended.
+    Swept(Vec<CallId>, redacting::Ended),
     /// The page a `read` of a web address asked for, or why there is none.
     Fetched(CallId, Result<Page, String>),
     /// What an agent's web search found, with the model that searched, or
@@ -159,7 +166,7 @@ pub struct Face {
 /// One brain: the decider of everything its replicas say.
 pub struct Brain {
     pub(crate) decider: schema::Brain<Store>,
-    seeding: Seeding,
+    pub(crate) seeding: Seeding,
     pub(crate) face: Face,
     pub(crate) client: Arc<Client>,
     pub(crate) events: Sender<Event>,
@@ -172,6 +179,8 @@ pub struct Brain {
     pub(crate) warming: BTreeSet<ModelCallId>,
     /// The look-ups running here.
     pub(crate) looks: HashSet<CallId>,
+    /// What agents may take out of the history, and the sweep under way.
+    pub(crate) redacting: Redacting,
     /// The step of the loop under way.
     laps: Laps,
     /// Each request's streamed events, for the face.
@@ -336,6 +345,7 @@ impl Brain {
             fetches: HashMap::new(),
             warming: BTreeSet::new(),
             looks: HashSet::new(),
+            redacting: Redacting::default(),
             laps: Laps::begin(),
             feed,
             brain,
@@ -437,8 +447,14 @@ impl Brain {
             self.keep_warm();
             // Its last seed, or none, is decided once it has drained.
             match self.state().shutdown() {
-                None => self.seeding.tend(&self.decider),
-                Some(_) => self.face.index.stop(),
+                None => {
+                    self.sweep_redactions();
+                    self.seeding.tend(&self.decider);
+                }
+                Some(_) => {
+                    self.face.index.stop();
+                    self.redacting.stop();
+                }
             }
             self.lap("keeping its seed");
             let mut next = match self.inbox.recv_timeout(TICK) {
@@ -1398,6 +1414,7 @@ impl Brain {
         match tool {
             history::FIND | history::CONTEXT | meta::OUTPUT => self.look_up(id, &call, &task),
             _ if page::TOOLS.contains(&tool) => self.page(id, &call, &task),
+            redact::REDACT => self.redact_call(id, &call, &task),
             meta::WAKE => self.set_wake(id, &call),
             kept::KEEP | kept::KEPT => self.kept(id, &call),
             // Started from the record ([`Brain::run_programs`],
@@ -2113,9 +2130,14 @@ you as a message when it settles. {finish}"
                 ));
             }
         };
+        let dir = normal(&dir);
+        let kept_out = |m: Matcher<Mask>| m.matches(dir.as_os_str().as_bytes()).next().is_some();
+        if state.keeps_out().is_some_and(kept_out) {
+            return Err("that directory's path holds a secret that was taken out of the harness's history, so it can't be recorded: use another".into());
+        }
         Ok(Workdir {
             limb,
-            dir: normal(&dir),
+            dir,
             branch: None,
         })
     }
@@ -2442,6 +2464,7 @@ you as a message when it settles. {finish}"
             Event::Looked(call, looked) => {
                 self.attempt(Todo::Settle(call), |brain| brain.looked(call, looked));
             }
+            Event::Swept(of, ended) => self.swept(&of, &ended),
             Event::Fetched(call, page) => {
                 self.attempt(Todo::Settle(call), |brain| brain.fetched(call, page));
             }
@@ -2479,24 +2502,27 @@ you as a message when it settles. {finish}"
     /// it creates are minted from. A refusal is a bug in the brain, logged
     /// here: nothing is written, and what the batch was for is given up
     /// ([`Brain::attempt`]).
-    pub(crate) fn append(&mut self, batch: Batch) -> Acted {
+    pub(crate) fn append(&mut self, mut batch: Batch) -> Acted {
+        self.redact(&mut batch);
         let shown: String = format!("{:?}", batch.facts).chars().take(600).collect();
         self.say(batch).inspect_err(|why| {
             errln!("harness-brain: a bug: it refused its own batch ({why:?}): {shown}");
         })
     }
 
-    /// Take out of `batch` what redactions keep out of the record.
-    fn redact(&self, batch: &mut Batch) {
+    /// Take out of `batch` what redactions keep out of the record, and return
+    /// whether that was anything.
+    fn redact(&self, batch: &mut Batch) -> bool {
         let Some(matcher) = self.state().keeps_out() else {
-            return;
+            return false;
         };
-        let left = batch.redact(&matcher);
+        let Taken { any, left } = batch.redact(&matcher);
         if left > 0 {
             errln!(
                 "harness-brain: {left} facts hold a text that was redacted, where it can't be taken out"
             );
         }
+        any
     }
 
     /// Say the brain's own batch, or, if the state refuses it, nothing.
@@ -2527,8 +2553,11 @@ you as a message when it settles. {finish}"
     /// see, in its standing; it is not a bug.
     fn include(&mut self, mut record: Record) {
         let from = record.at;
-        if let Said::Said(batch) = &mut record.what {
-            self.redact(batch);
+        if let Said::Said(batch) = &mut record.what
+            && self.redact(batch)
+        {
+            // Whoever sent it has stored it as it was.
+            self.redacting.limbs = Some(Instant::now());
         }
         let facts = match &record.what {
             Said::Said(batch) => batch.facts.clone(),
@@ -2592,8 +2621,13 @@ you as a message when it settles. {finish}"
                 })
                 .collect();
             for id in inputs {
-                if let Ok(Some(bytes)) = store.value(id) {
-                    rows.insert(LimbKey::Value(id), LimbRow::Value(Bytes::from(bytes)));
+                // A call sent but not begun when a secret was taken out of its
+                // input isn't given the mask to run with: its limb fails it.
+                if let Ok(Some(bytes)) = store.value(id)
+                    && state.mask_in(&bytes).is_none()
+                    && let Ok(bytes) = Bytes::held(id, bytes)
+                {
+                    rows.insert(LimbKey::Value(id), LimbRow::Value(bytes));
                 }
             }
             let view = View {
@@ -2867,6 +2901,12 @@ pub(crate) fn local(at: Timestamp) -> String {
     String::from_utf8_lossy(&out[..n]).into_owned()
 }
 
+/// The day it is, as [`local`] tells it: `18 Oct 2026`.
+pub(crate) fn today() -> String {
+    let now = local(now());
+    now.split(' ').skip(1).take(3).collect::<Vec<_>>().join(" ")
+}
+
 pub fn now() -> Timestamp {
     Timestamp(
         SystemTime::now()
@@ -2888,7 +2928,7 @@ fn limb_builds() -> BTreeMap<String, BuildId> {
 }
 
 /// One text block saying `said`: what a call the brain runs answers.
-fn words(said: &str) -> Bytes {
+pub(crate) fn words(said: &str) -> Bytes {
     render::blocks(&[render::text(said)])
 }
 

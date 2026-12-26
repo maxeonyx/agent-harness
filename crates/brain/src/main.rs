@@ -209,6 +209,7 @@ mod link;
 mod looks;
 mod process;
 mod programs;
+mod redacting;
 mod roles;
 mod seeding;
 mod texts;
