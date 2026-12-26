@@ -209,8 +209,11 @@ impl<'de> Deserialize<'de> for Digest {
 /// response: each is a value, kept in one store keyed by this id, and named
 /// by the facts that concern it. A fact is small structure; the bytes it is
 /// about are values beside it. So folding never parses a tool's
-/// output, a face fetches any value once and caches it forever, and a value
-/// whose bytes are purged leaves every id that names it valid.
+/// output, and a face fetches any value once.
+///
+/// It is the digest of the bytes the value first had. Once something is
+/// taken out of them ([`crate::redaction`]) the value keeps this name, so
+/// every id made from it, and all that names it, stays good.
 ///
 /// Whoever produces bytes sends them with the facts that name them, in one
 /// [`crate::fact::Batch`], as [`crate::value::Bytes`]: a limb with its

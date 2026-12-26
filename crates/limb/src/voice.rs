@@ -323,7 +323,7 @@ impl Report {
     }
 
     pub fn value(&mut self, bytes: Vec<u8>) -> ValueId {
-        let bytes = Bytes(bytes);
+        let bytes = Bytes::from(bytes);
         let id = bytes.id();
         self.values.push(bytes);
         id

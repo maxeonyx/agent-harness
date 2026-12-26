@@ -17,6 +17,7 @@ use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCall, ModelCallEvent, Quota, Window};
 use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
+use harness_core::redaction::RedactionEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, ModelCallRecord, State, Waiting};
 use harness_core::task::{
@@ -1105,6 +1106,15 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Ranking(_) => "an earlier build's ranking, ignored".into(),
         Fact::Focus(_) => "an earlier build's focus, ignored".into(),
         Fact::Unknown(_) => "a later build's fact, in words this build lacks".into(),
+        Fact::Redaction(id, RedactionEvent::Made(made)) => {
+            format!("{} took a text out: {}", id.label(), made.mask)
+        }
+        Fact::Redaction(id, RedactionEvent::Swept) => {
+            format!("{}: nothing stored holds it now", id.label())
+        }
+        Fact::Redaction(id, RedactionEvent::Lifted { by }) => {
+            format!("{} lifted {}", by.label(), id.label())
+        }
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
         Fact::Page(id, PageEvent::Presented { .. }) => {
             format!("{} presented its page to Max", name(*id))

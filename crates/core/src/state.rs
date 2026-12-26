@@ -30,6 +30,7 @@ use crate::limb::{
 };
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
+use crate::redaction::{Mask, Matcher, Redacted, Redaction, RedactionEvent};
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::{Binding, Role};
 use crate::schema::Harness;
@@ -146,6 +147,9 @@ pub struct State {
     signed_out: Option<Timestamp>,
     /// Each task's page, once it has one ([`crate::page`]).
     pages: OrdMap<TaskId, Page>,
+    /// What was taken out of the record and is kept out, by the call that
+    /// did ([`crate::redaction`]).
+    redactions: OrdMap<CallId, Redacted>,
     open: Open,
 }
 
@@ -663,15 +667,16 @@ impl State {
         let by = self
             .author(here.replica, at.replica)
             .ok_or(refuse(0, Rejected::Author))?;
-        let given: BTreeMap<ValueId, usize> =
-            said.values.iter().map(|v| (v.id(), v.len())).collect();
+        // A mask may be longer than what it stands for, so a value that had
+        // been let in stays in.
+        let fits = |v: &Bytes| v.len() <= Bytes::LIMIT || v.is_redacted();
+        let given: BTreeMap<ValueId, bool> =
+            said.values.iter().map(|v| (v.id(), fits(v))).collect();
         for (i, fact) in said.facts.iter().enumerate() {
             for value in fact.values() {
                 match given.get(&value) {
-                    Some(len) if *len > Bytes::LIMIT => {
-                        return Err(refuse(i, Rejected::TooLarge(value)));
-                    }
-                    Some(_) => {}
+                    Some(false) => return Err(refuse(i, Rejected::TooLarge(value))),
+                    Some(true) => {}
                     None if self.kept_values.contains(&value) => {}
                     None => return Err(refuse(i, Rejected::Missing(value))),
                 }
@@ -1119,9 +1124,86 @@ impl State {
                 page.apply(event, record.at).ok_or(Rejected::NotForTask)?;
                 self.pages.insert(*task, page);
             }
+            Fact::Redaction(id, event) => self.fold_redaction(*id, event)?,
         }
         self.last = Some(record.seq);
         Ok(())
+    }
+
+    /// Fold one event of a redaction. A task's name is masked at once, so his
+    /// page stops showing it. Whatever else a state may hold in words of its
+    /// own (a path, a tab's address, what an outside source says) is masked
+    /// when the records are next folded, from what the sweep left of them.
+    fn fold_redaction(&mut self, id: CallId, event: &RedactionEvent) -> Result<(), Rejected> {
+        match event {
+            RedactionEvent::Made(redaction) => {
+                if !self.calls.contains_key(&id) {
+                    return Err(Rejected::Unknown);
+                }
+                if self.redactions.contains_key(&id) {
+                    return Err(Rejected::Exists);
+                }
+                let matcher = redaction.matcher();
+                let named: Vec<(TaskId, String)> = (self.tasks.iter())
+                    .filter_map(|(id, task)| Some((*id, matcher.mask_text(&task.name)?)))
+                    .collect();
+                for (id, name) in named {
+                    if let Some(task) = self.tasks.get_mut(&id) {
+                        task.name = name;
+                    }
+                }
+                let redaction = redaction.clone();
+                self.redactions.insert(
+                    id,
+                    Redacted {
+                        redaction,
+                        swept: false,
+                    },
+                );
+            }
+            // One lifted while its sweep ran is no longer here.
+            RedactionEvent::Swept => {
+                if let Some(redacted) = self.redactions.get_mut(&id) {
+                    redacted.swept = true;
+                }
+            }
+            RedactionEvent::Lifted { by } => {
+                if !self.calls.contains_key(by) {
+                    return Err(Rejected::Unknown);
+                }
+                self.redactions.remove(&id).ok_or(Rejected::Unknown)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What is kept out of the record, for the door every batch goes through
+    /// before it is folded ([`crate::fact::Batch::redact`]). `None` when
+    /// nothing is.
+    pub fn keeps_out(&self) -> Option<Matcher<&Mask>> {
+        if self.redactions.is_empty() {
+            return None;
+        }
+        Some(Matcher::new((self.redactions.values()).flat_map(|r| {
+            (r.redaction.texts.iter()).map(|text| (*text, &r.redaction.mask))
+        })))
+    }
+
+    /// The mask of a redaction in force that `bytes` hold: what a limb is
+    /// never sent, since a command or a file would be given the mask for the
+    /// secret it stands for.
+    pub fn mask_in(&self, bytes: &[u8]) -> Option<&Mask> {
+        (self.redactions.values())
+            .map(|r| &r.redaction.mask)
+            .find(|mask| mask.is_in(bytes))
+    }
+
+    /// The redactions whose sweep has not ended: each is to be run, from the
+    /// start.
+    pub fn unswept(&self) -> impl Iterator<Item = (CallId, &Redaction)> {
+        (self.redactions.iter())
+            .filter(|(_, r)| !r.swept)
+            .map(|(id, r)| (*id, &r.redaction))
     }
 
     /// Whether `by` may state `fact`.
@@ -1272,7 +1354,7 @@ impl State {
                 }
                 Fact::Call(_, CallEvent::Abandon | CallEvent::Backgrounded) => true,
                 Fact::Focus(_) | Fact::Seen(_) | Fact::Shown(_) | Fact::Draft(..) => true,
-                Fact::Page(..) => false,
+                Fact::Page(..) | Fact::Redaction(..) => false,
                 Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) | Fact::Unknown(_) => true,
                 Fact::Launched(_)
                 | Fact::Shutdown { .. }

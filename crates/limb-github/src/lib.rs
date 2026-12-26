@@ -424,7 +424,7 @@ impl Reader {
                 changed_at,
                 by: self.by.clone(),
             }));
-            batch.values.push(Bytes(bytes));
+            batch.values.push(Bytes::from(bytes));
         }
         errln!(
             "github: read {} pull requests as {} ({}; {} points left this hour); \

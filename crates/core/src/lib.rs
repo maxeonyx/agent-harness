@@ -416,6 +416,7 @@ pub mod message;
 pub mod model_call;
 pub mod outside;
 pub mod page;
+pub mod redaction;
 pub mod resource;
 pub mod role;
 pub mod schema;

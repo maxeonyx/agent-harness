@@ -8,12 +8,13 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::id::ValueId;
+use crate::redaction::{Mask, Matcher};
 
 /// The bytes of one [value](ValueId), as they travel beside the facts that
-/// name them ([`crate::fact::Batch`]), or fetched by their id once and
-/// cached for good, since they never change.
+/// name them ([`crate::fact::Batch`]), or fetched by their id.
 ///
-/// **Concept.** A value is bytes named by their digest. Nearly every value
+/// **Concept.** A value is bytes named by their digest, or by the digest they
+/// had before something was taken out of them ([`crate::redaction`]). Nearly every value
 /// is text (a tool's output, a JSON input, a role prompt, Max's words), so in
 /// JSON these bytes are a string when they are UTF-8, which is exact and
 /// readable on the limb wire and in a face's network log, and
@@ -41,7 +42,11 @@ use crate::id::ValueId;
 /// A large output is a value in the one store, cut to the limit by its
 /// producer, so it is readable wherever the limb ran.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
-pub struct Bytes(pub Vec<u8>);
+pub struct Bytes(
+    pub Vec<u8>,
+    /// Its name, once something has been taken out: no digest of these bytes.
+    Option<ValueId>,
+);
 
 impl Bytes {
     /// The largest value anyone sends or the brain stores: 32 MiB.
@@ -49,7 +54,30 @@ impl Bytes {
 
     /// The value these bytes are.
     pub fn id(&self) -> ValueId {
-        ValueId::of(&self.0)
+        self.1.unwrap_or_else(|| ValueId::of(&self.0))
+    }
+
+    /// The value `id`, given the `bytes` a store holds under that name:
+    /// `None` if they are neither the bytes it names nor those with something
+    /// taken out, so the store is damaged. Every reader that checks a value
+    /// against its name checks it here.
+    pub fn held(id: ValueId, bytes: Vec<u8>) -> Option<Bytes> {
+        if ValueId::of(&bytes) == id {
+            return Some(Bytes(bytes, None));
+        }
+        Mask::marks(&bytes).then_some(Bytes(bytes, Some(id)))
+    }
+
+    /// Whether something has been taken out of them.
+    pub fn is_redacted(&self) -> bool {
+        self.1.is_some()
+    }
+
+    /// Take out what `matcher` finds, keeping the value's name.
+    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) {
+        if let Some(masked) = matcher.mask(&self.0) {
+            *self = Bytes(masked, Some(self.id()));
+        }
     }
 }
 
@@ -63,25 +91,25 @@ impl Deref for Bytes {
 
 impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Bytes {
-        Bytes(bytes)
+        Bytes(bytes, None)
     }
 }
 
 impl From<&[u8]> for Bytes {
     fn from(bytes: &[u8]) -> Bytes {
-        Bytes(bytes.to_vec())
+        Bytes(bytes.to_vec(), None)
     }
 }
 
 impl From<String> for Bytes {
     fn from(text: String) -> Bytes {
-        Bytes(text.into_bytes())
+        Bytes(text.into_bytes(), None)
     }
 }
 
 impl From<&str> for Bytes {
     fn from(text: &str) -> Bytes {
-        Bytes(text.as_bytes().to_vec())
+        Bytes(text.as_bytes().to_vec(), None)
     }
 }
 
@@ -141,7 +169,7 @@ impl<'de> Visitor<'de> for BytesVisitor {
             bytes = Some(decode(&text).ok_or_else(|| de::Error::custom("invalid base64"))?);
         }
         bytes
-            .map(Bytes)
+            .map(Bytes::from)
             .ok_or_else(|| de::Error::missing_field("base64"))
     }
 }

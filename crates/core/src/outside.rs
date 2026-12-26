@@ -132,8 +132,8 @@ impl std::error::Error for ParseThing {}
 /// Who or what produced a fact from its input: Max, code and its rules, or
 /// a model.
 ///
-/// **Concept.** The one way to say who performed a reading, an import, a
-/// fix or a redaction. An input of each of those facts, so a change of
+/// **Concept.** The one way to say who performed a reading, an import or a
+/// fix. An input of each of those facts, so a change of
 /// reader, importer or model is visible in the record and old and new
 /// results are never mixed unseen. A reader whose `rules` change states
 /// a reading wherever its new rules make a different [`Says`], and its
@@ -147,7 +147,7 @@ impl std::error::Error for ParseThing {}
 /// input of the fact"; software concern 45 (a version change is visible).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Performer {
-    /// Max himself: an edit of his words, a redaction he asked for.
+    /// Max himself: an edit of his words.
     Max,
     /// Code the harness runs: `github`, `claude-code`.
     Code {
@@ -158,8 +158,7 @@ pub enum Performer {
         /// The build it ran in.
         build: BuildId,
     },
-    /// A model, where the result needs judgement: the dictation fix, an
-    /// agent's redaction.
+    /// A model, where the result needs judgement: the dictation fix.
     Model {
         /// The model and its version, as the provider names it.
         model: String,

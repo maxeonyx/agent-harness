@@ -700,7 +700,7 @@ fn read(
             Ok(his) => {
                 counts.sayings += 1;
                 let named = said_in(session, his.session);
-                let bytes = Bytes(his.text.into_bytes());
+                let bytes = Bytes::from(his.text);
                 size += bytes.len();
                 facts.push(Fact::Said(Said {
                     words: ValueId::of(&bytes),

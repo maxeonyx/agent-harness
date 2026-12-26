@@ -1300,7 +1300,7 @@ impl Brain {
                 batch.facts.push(Fact::Call(id, CallEvent::Made(call)));
             }
         }
-        batch.values.extend(value.map(Bytes));
+        batch.values.extend(value.map(Bytes::from));
         batch.facts.push(Fact::ModelCall(
             request,
             ModelCallEvent::Ended {
@@ -2569,7 +2569,7 @@ you as a message when it settles. {finish}"
                 .collect();
             for id in inputs {
                 if let Ok(Some(bytes)) = store.value(id) {
-                    rows.insert(LimbKey::Value(id), LimbRow::Value(Bytes(bytes)));
+                    rows.insert(LimbKey::Value(id), LimbRow::Value(Bytes::from(bytes)));
                 }
             }
             let view = View {

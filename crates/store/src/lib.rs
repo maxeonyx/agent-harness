@@ -530,7 +530,8 @@ impl Store {
         }
         let values = vals.chunks(32).map(|id| {
             let id = digest(id.to_vec())?;
-            Ok(Bytes(self.value(id)?.ok_or(Error::Missing(id))?))
+            let bytes = self.value(id)?.ok_or(Error::Missing(id))?;
+            Bytes::held(id, bytes).ok_or(Error::Corrupt("value"))
         });
         match &mut record.what {
             What::Said(batch) => batch.values = values.collect::<Result<_, Error>>()?,

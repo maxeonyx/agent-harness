@@ -18,6 +18,7 @@ use crate::limb::{Defined, Description, Prepared, Reach};
 use crate::model_call::ModelCallEvent;
 use crate::outside::{Blind, Person, Reading, Sweep, Tail};
 use crate::page::PageEvent;
+use crate::redaction::{Matcher, RedactionEvent};
 use crate::resource::Change;
 use crate::role::Role;
 use crate::task::TaskEvent;
@@ -200,6 +201,10 @@ pub enum Fact {
     Person(Person),
     /// Whose a session's sends, or one send's, are. Stated by Max.
     Attributed(Attributed),
+    /// Something was taken out of the record, and is kept out
+    /// ([`crate::redaction`]). It names no value: a value is masked where it
+    /// is, under the name it has. Stated by the brain.
+    Redaction(CallId, RedactionEvent),
     /// A fact a later build said in a word this one lacks: held as it was
     /// written and folded as nothing, whoever stated it, so this build reads
     /// a database a later one wrote; refused in a record arriving now
@@ -301,6 +306,10 @@ impl Fact {
             | Fact::Tail(Tail { by, .. })
             | Fact::Attributed(Attributed { by, .. }) => by.values(&mut values),
             Fact::Blind(Blind { source: _, why: _ }) => {}
+            Fact::Redaction(
+                _,
+                RedactionEvent::Made(_) | RedactionEvent::Swept | RedactionEvent::Lifted { by: _ },
+            ) => {}
             Fact::Person(Person {
                 id: _,
                 name: _,
@@ -349,6 +358,40 @@ pub struct Batch {
     pub values: Vec<Bytes>,
     #[serde(with = "facts")]
     pub facts: Vec<Fact>,
+}
+
+impl Batch {
+    /// Take out what `matcher` finds, as is done to every batch before it is
+    /// folded or stored: from its values, which keep their names, and from
+    /// what its facts say themselves, such as a chat's name, which is its
+    /// first words.
+    ///
+    /// Facts that would no longer say the same of the same things (a text
+    /// that is also an id) are left as they are.
+    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) {
+        for value in &mut self.values {
+            value.redact(matcher);
+        }
+        let values = std::mem::take(&mut self.values);
+        let masked = (serde_json::to_string(self).ok())
+            .and_then(|json| matcher.mask_text(&json))
+            .and_then(|json| serde_json::from_str::<Batch>(&json).ok())
+            .filter(|masked| masked.names_as(self));
+        if let Some(masked) = masked {
+            self.facts = masked.facts;
+        }
+        self.values = values;
+    }
+
+    /// Whether this says as many facts as `other`, each known to this build
+    /// as `other`'s is and naming the same values: what holds of a batch and
+    /// itself with a text taken out.
+    pub fn names_as(&self, other: &Batch) -> bool {
+        let unknown = |fact: &Fact| matches!(fact, Fact::Unknown(_));
+        self.facts.len() == other.facts.len()
+            && (self.facts.iter().zip(&other.facts))
+                .all(|(a, b)| unknown(a) == unknown(b) && a.values() == b.values())
+    }
 }
 
 /// A fact as a later build wrote it, in a word this build lacks.
