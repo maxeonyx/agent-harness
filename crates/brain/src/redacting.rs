@@ -16,15 +16,14 @@
 //! ---
 //! flowchart TD
 //!   mask["Mask the values and records in the brain's database,<br/>a row at a time, beside the brain's own commits"]
-//!   mask --> clear["Cut its log, and overwrite what is left<br/>in space it no longer uses"]
-//!   clear --> limbs["The same for the store of each limb on this machine, made anew,<br/>and mask the whole outputs it keeps"]
+//!   mask --> left["Cut its log, and read every row again:<br/>which still hold one?"]
+//!   left --> limbs["The same for the store of each limb on this machine, made anew,<br/>mask the whole outputs it keeps, and search its other files"]
 //!   limbs --> said["Forget the masked texts in the search's index,<br/>and delete its file if it holds one: it is a cache"]
 //!   said --> seeds["Delete the seeds that hold one: the next is written soon"]
-//!   seeds --> search["Search all the other files beside these"]
-//!   search --> Swept["RedactionEvent::Swept, with what still holds one"]
+//!   seeds --> Swept["RedactionEvent::Swept, with what still holds one"]
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,7 +38,7 @@ use harness_core::redaction::{Mask, Matcher, Print, Redaction, RedactionEvent};
 use harness_core::task::Task;
 use harness_program::history::Index;
 use harness_program::redact::{self, Asked, Left};
-use harness_store::{Cleared, Error, Shelf, Store, Sweep};
+use harness_store::{Error, Shelf, Store, Sweep};
 
 use crate::attempt::Acted;
 use crate::brain::{Brain, Event, settled, today, words};
@@ -138,19 +137,24 @@ impl Brain {
         if what.is_empty() {
             return Err("Say `what` it is too: that stands in its place.".into());
         }
+        let state = self.state();
         let matcher = Matcher::new(texts.iter().map(|text| (*text, ())));
         let holds = |text: &str| matcher.matches(text.as_bytes()).next().is_some();
-        if holds(what) {
-            return Err("`what` holds the secret itself: say what it is instead.".into());
-        }
-        if self.state().takes_a_name(&matcher) {
+        if state.takes_a_name(&matcher) {
             return Err(format!("It can't be taken out: {}", redact::NAMES));
         }
-        let who = match holds(&task.name) {
-            true => "a chat whose name held it",
-            false => &task.name,
+        // A name that is a chat's first words may be cut off in the middle of
+        // it, and the mask goes wherever it was.
+        let who = match holds(&task.name) || task.name.ends_with('…') {
+            true => task.id.to_string(),
+            false => task.name.clone(),
         };
-        let mask = Mask::new(&today(), who, call, what);
+        let mask = Mask::new(&today(), &who, call, what);
+        // A sweep would find it there again, for ever.
+        let of_another = |m: Matcher<Mask>| m.mask_text(mask.as_ref()).is_some();
+        if holds(what) || holds(mask.as_ref()) || state.keeps_out().is_some_and(of_another) {
+            return Err(redact::MASKED.into());
+        }
         Ok(Redaction { texts, mask })
     }
 
@@ -183,8 +187,11 @@ impl Brain {
                 Host::Ssh { destination } => elsewhere.push(Left::Machine(destination.clone())),
             }
         }
-        // One from before that ran elsewhere has nothing here.
-        limbs.extend(state.legacies().map(|limb| limb.id));
+        // Those from before store nothing new. One that ran elsewhere has
+        // nothing here.
+        if all {
+            limbs.extend(state.legacies().map(|limb| limb.id));
+        }
         let store = self.decider.storage();
         let files = Files {
             db: store.path().to_owned(),
@@ -203,7 +210,7 @@ impl Brain {
                 stop: &stop,
             };
             if !all {
-                if let Err(why) = files.limbs(&sweep, &mut Searched::default()) {
+                if let Err(why) = files.limbs(&sweep) {
                     errln!(
                         "harness-brain: what was redacted may still be in its limb's store: {why}"
                     );
@@ -279,88 +286,67 @@ struct Files {
     index: Arc<Index>,
 }
 
-/// The databases searched already, and what still holds a text.
-#[derive(Default)]
-struct Searched {
-    files: Vec<PathBuf>,
-    left: Vec<Left>,
-}
-
-impl Searched {
-    /// `file`, `cleared` so, with `kept` records that can't lose a text.
-    fn add(&mut self, file: PathBuf, cleared: Cleared, kept: usize) {
-        match cleared {
-            Cleared::Clean => {}
-            Cleared::Row => self.left.push(Left::Kept(file.clone(), kept)),
-            Cleared::Held => self.left.push(Left::File(file.clone())),
-        }
-        self.files.push(file);
-    }
-}
-
 impl Files {
     fn sweep(&self, sweep: &Sweep<Mask>) -> Ended {
-        let mut masked = sweep.mask(&self.db)?;
-        let mut searched = Searched::default();
-        let cleared = sweep.clear(&self.db, &mut masked)?;
-        searched.add(self.db.clone(), cleared, masked.left);
-        let dirs = self.limbs(sweep, &mut searched)?;
+        let masked = sweep.mask(&self.db)?;
+        sweep.cut(&self.db)?;
+        let mut left = rows(sweep, &self.db)?;
+        left.extend(self.limbs(sweep)?);
         // A look-up may add what it had read before it was masked, so not
         // until the long steps are done.
         self.index.flush();
         let mut gone = texts::forget(&self.db, sweep)?;
-        gone.extend(masked.values);
+        gone.extend(masked);
         self.index.forget(&gone);
         let named = Store::read(&self.db)?.named()?;
         self.shelf.sweep(&named, Some(sweep.matcher), sweep.stop)?;
-
-        let beside = self.db.parent().unwrap_or(Path::new("."));
-        let mut name = self.db.file_name().unwrap_or_default().to_owned();
-        name.push("-");
-        let ours = files(beside).into_iter().filter(|file| {
-            let own = file.strip_prefix(beside).unwrap_or(file).as_os_str();
-            own.as_encoded_bytes().starts_with(name.as_encoded_bytes())
-        });
-        // A limb's state may be beside the database too.
-        let ours: BTreeSet<PathBuf> =
-            (ours.chain(dirs.iter().flat_map(|dir| files(dir)))).collect();
-        for file in ours {
-            if !searched.files.contains(&file) && !sweep.find(&file)?.is_empty() {
-                searched.left.push(Left::File(file));
-            }
-        }
-        Ok(searched.left)
+        Ok(left)
     }
 
-    /// Sweep the state of each limb on this machine, and return where they are.
-    fn limbs(&self, sweep: &Sweep<Mask>, searched: &mut Searched) -> Result<Vec<PathBuf>, Error> {
+    /// Sweep the state of each limb on this machine, and return what still
+    /// holds a text.
+    fn limbs(&self, sweep: &Sweep<Mask>) -> Ended {
         let failed = |e| Error::File(self.db.clone(), e);
         let brain = self.db.canonicalize().map_err(failed)?;
-        let mut dirs = Vec::new();
+        let mut left = Vec::new();
         for limb in &self.limbs {
             let state = harness_limb::State::of(*limb, &brain)
                 .map_err(|e| Error::File(limb.to_string().into(), e))?;
-            dirs.push(state.dir().to_owned());
             for output in files(&state.dir().join("workspace/outputs")) {
                 mask(&output, sweep)?;
             }
             let records = state.records();
-            if !records.exists() {
-                continue;
-            }
-            match sweep.mask(&records) {
-                Ok(masked) => {
-                    let cleared = sweep.rebuild(&records, &masked)?;
-                    searched.add(records, cleared, masked.left);
+            if records.exists() {
+                match sweep.mask(&records) {
+                    Ok(_) => {
+                        sweep.rebuild(&records)?;
+                        left.extend(rows(sweep, &records)?);
+                    }
+                    // One of another layout can't be read.
+                    Err(Error::Version { .. }) => left.push(Left::File(records.clone())),
+                    Err(why) => return Err(why),
                 }
-                // One of another layout is a build's from before, which the
-                // search after says of.
-                Err(Error::Version { .. }) => {}
-                Err(why) => return Err(why),
+            }
+            for file in files(state.dir()) {
+                // Its database is searched above, and never read as a file
+                // ([`Sweep::holds`]).
+                let of_records = (file.as_os_str().as_encoded_bytes())
+                    .starts_with(records.as_os_str().as_encoded_bytes());
+                if !of_records && sweep.holds(&file)? {
+                    left.push(Left::File(file));
+                }
             }
         }
-        Ok(dirs)
+        Ok(left)
     }
+}
+
+/// The database at `path`, if it still holds a text.
+fn rows(sweep: &Sweep<Mask>, path: &Path) -> Ended {
+    Ok(match sweep.left(path)? {
+        0 => Vec::new(),
+        left => vec![Left::Rows(path.to_owned(), left)],
+    })
 }
 
 /// Mask the file at `path`, whole or not at all.

@@ -135,8 +135,9 @@ pub fn forget(db: &Path, sweep: &Sweep<Mask>) -> Result<BTreeSet<ValueId>, Error
             held.insert(value);
         }
     })?;
-    // One written by other rules is read by nobody.
-    if !ours || !held.is_empty() || !sweep.find(&file.at)?.is_empty() {
+    // One written by other rules is read by nobody. No row is ever deleted, so
+    // what no row holds is nowhere in it.
+    if !ours || !held.is_empty() {
         file.delete();
     }
     Ok(held)
@@ -237,7 +238,7 @@ impl File {
     fn create(&self) -> rusqlite::Result<Connection> {
         // What keeps it from being made keeps it from being opened, which
         // says why.
-        let _ = (OpenOptions::new().append(true).create(true))
+        let _ = (OpenOptions::new().append(true).create_new(true))
             .mode(0o600)
             .open(&self.at);
         let db = Connection::open_with_flags(&self.at, OpenFlags::SQLITE_OPEN_READ_WRITE)?;

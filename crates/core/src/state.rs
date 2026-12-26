@@ -1189,7 +1189,9 @@ impl State {
 
     /// Whether a redaction of what `matcher` finds would take out a name that
     /// records go by and no id stands for: masked in one, it would be of
-    /// another tool, role, model or directory. To be asked before
+    /// another tool, role, model or directory. Or part of a mask in force,
+    /// which says what stands there, and which a sweep would then find the
+    /// text in for ever. To be asked before
     /// [`RedactionEvent::Made`] is stated: the fold takes in one already
     /// stated whatever it finds, since refusing it would open the door again.
     pub fn takes_a_name<T>(&self, matcher: &Matcher<T>) -> bool {
@@ -1199,8 +1201,10 @@ impl State {
         });
         let called = self.calls.values().map(|call| &call.call.tool);
         let dirs = self.prepared.keys().map(|(_, dir)| dir.to_string_lossy());
-        (roles.chain(called))
-            .map(|name| Cow::from(name.as_str()))
+        let masks = self.redactions.values().map(|r| r.redaction.mask.as_ref());
+        (roles.chain(called).map(String::as_str))
+            .chain(masks)
+            .map(Cow::from)
             .chain(dirs)
             .any(|name| matcher.matches(name.as_bytes()).next().is_some())
     }
@@ -1221,6 +1225,9 @@ impl State {
     /// never sent, since a command or a file would be given the mask for the
     /// secret it stands for.
     pub fn mask_in(&self, bytes: &[u8]) -> Option<&Mask> {
+        if self.redactions.is_empty() {
+            return None;
+        }
         // A model may write any letter of it as `\u…`.
         let spelt = (bytes.windows(2).any(|at| at == b"\\u"))
             .then(|| serde_json::from_slice::<serde_json::Value>(bytes).ok())

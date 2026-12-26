@@ -81,19 +81,21 @@
 //! 1. [`Sweep::mask`] reads every value and record, and writes back each that
 //!    holds a text with a mask in its place, a row to a transaction. Nothing
 //!    that names a value changes.
-//! 2. [`Sweep::clear`] takes the texts out of the bytes that no row has any
-//!    more: the write-ahead log is cut to nothing, and what is found in the
-//!    file after that is overwritten where it lies, in its page. SQLite's own
-//!    `secure_delete` does most of that as rows are replaced, but not all: a
-//!    page that is rebalanced leaves copies of the rows that moved. Those of
-//!    index pages are keys, such as a record's or a value's id, and those of
-//!    table pages are the start of the row's bytes. Only the log's readers
-//!    can hold it up: a reader that stays for longer than it waits is an
-//!    error, so a sweep never ends with the log uncut.
-//!    A limb's store is small, so it is made anew ([`Sweep::rebuild`]).
-//! 3. [`Shelf::sweep`] deletes each seed that holds one. It is made again
+//! 2. [`Sweep::cut`] cuts the write-ahead log to nothing. Only the log's
+//!    readers can hold it up: a reader that stays for longer than it waits is
+//!    an error, so a sweep never ends with the log uncut. A limb's store is
+//!    small, so it is made anew first ([`Sweep::rebuild`]).
+//! 3. [`Sweep::left`] reads every row again, and counts those that still hold
+//!    one.
+//! 4. [`Shelf::sweep`] deletes each seed that holds one. It is made again
 //!    from the records.
-//! 4. [`Sweep::find`] searches any other file.
+//!
+//! What this leaves is space the brain's file no longer uses. SQLite overwrites
+//! what it deletes there (`secure_delete`), but a page that is rebalanced keeps
+//! copies of the rows that moved, until something else is written over them.
+//! No read through SQLite finds those, and nor does the backup, which is SQL.
+//! Making the file anew would keep the brain waiting for minutes, and its
+//! pages are not worth writing by hand.
 //!
 //! Each step may be cut short anywhere, by a crash or a full disk, and the
 //! whole run again from its start.
@@ -191,7 +193,7 @@ mod shelf;
 mod sweep;
 
 pub use shelf::{Shelf, Written};
-pub use sweep::{Cleared, Masked, Sweep, masked};
+pub use sweep::{Sweep, masked};
 
 /// The most the write-ahead log keeps on disk once it is written back: a
 /// burst past it gives its space back.

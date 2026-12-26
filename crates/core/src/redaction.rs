@@ -21,8 +21,8 @@
 //! ---
 //! flowchart LR
 //!   look["redact, pointing at it:<br/>says what it would take out"] -->|"redact, with the label that gave"| Made
-//!   Made["RedactionEvent::Made<br/>the door is shut: every batch said or included<br/>from here on is masked before it is folded"] --> sweep["The sweep: every stored value and record, the log,<br/>freed space, the search file, the seeds, each limb's store"]
-//!   sweep --> Swept["RedactionEvent::Swept<br/>the files were searched after, and the call says what still holds it"]
+//!   Made["RedactionEvent::Made<br/>the door is shut: every batch said or included<br/>from here on is masked before it is folded"] --> sweep["The sweep: every stored value and record, the log,<br/>the search file, the seeds, each limb's store"]
+//!   sweep --> Swept["RedactionEvent::Swept<br/>every row and file was read again after, and the call says what still holds it"]
 //!   Swept -.->|"It was the wrong text:<br/>redact with lift"| Lifted["RedactionEvent::Lifted<br/>the door is open; what was masked stays masked"]
 //! ```
 //!

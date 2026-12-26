@@ -96,7 +96,7 @@ impl Shelf {
             };
             if file.file_name().to_str().is_some_and(kept) {
                 let Some(matcher) = keeps_out else { continue };
-                if (Sweep { matcher, stop }.find(&file.path())?).is_empty() {
+                if !(Sweep { matcher, stop }).holds(&file.path())? {
                     continue;
                 }
                 held += 1;
