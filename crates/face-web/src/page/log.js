@@ -1524,9 +1524,11 @@ function memberNames(input) {
 // room, and is fetched again once the device is back online.
 // The open log's `soon` watches each, and calls its `near`.
 function image(source, cls) {
+  // One whose data was redacted has nowhere to come from.
+  if (!source?.url) return el("div", "io", `A picture that can't be shown: ${source?.data?.match(/\[redacted [^\]]*\]/)?.[0] ?? "its data is damaged"}`);
   const img = el("img", cls);
-  if (source?.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
-  img.dataset.src = source?.url ?? "";
+  if (source.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
+  img.dataset.src = source.url;
   img.onerror = () => {
     fail("loading a picture the brain holds", `${img.dataset.src} did not load`);
     addEventListener("online", () => { img.src = img.dataset.src; }, { once: true });

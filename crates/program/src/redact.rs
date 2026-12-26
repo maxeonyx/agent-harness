@@ -645,6 +645,7 @@ pub fn swept(left: &[Left]) -> String {
 /// What no sweep reaches.
 const ELSEWHERE: &str = "What this doesn't reach:\n\
 - The model's provider was sent it. If it still works, change it where it works.\n\
+- The same secret written another way, such as in base64 or inside a picture. Take that out by itself.\n\
 - The file or command it came from, working directories and repositories.\n\
 - Backups made before now. On Max's home machine they are kept for 7 days: the top of `dev/backup`, in the \
 harness's repository, says how to delete one at once.\n\
