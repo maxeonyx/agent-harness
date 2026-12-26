@@ -46,8 +46,8 @@ stored message, call, output and saved state. What stood around it stays, `[reda
 is kept out of whatever is stored from then on. If a secret has got into a chat, do it without asking anyone.\n\
 It takes two calls, each of which reads everything stored, so it may take ten minutes. The first, with only `secret` \
 (and `in`), changes nothing: it says where the secret is and gives it a label. The second, with that label as `secret` \
-and with `what` it is, takes it out everywhere, which can't be undone, and returns once it has searched the files \
-again.\n\
+and with `what` it is, takes it out everywhere, which can't be undone, and returns once it has read \
+it all again.\n\
 Never write the secret itself in a call: that stores it once more. Point at it: with a pattern that matches what \
 stands beside it, or, if it is in a file or a variable, with the name that the command `secret-name` prints for it.\n\
 It doesn't reach files in working directories, repositories, backups already made, or the model's provider, which \
