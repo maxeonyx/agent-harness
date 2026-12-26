@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
@@ -35,6 +36,8 @@ pub type Rows = View<LimbKey, LimbRow, Refusal>;
 /// A limb's records: what its tool sets say, each stored, then shipped.
 pub struct Voice {
     limb: LimbId,
+    /// The limb's state.
+    state: PathBuf,
     log: Mutex<Log<Harness, Store>>,
     out: Out,
     /// What it last described: what a set that changes describes itself
@@ -50,6 +53,11 @@ pub struct Voice {
 impl Voice {
     pub fn limb(&self) -> LimbId {
         self.limb
+    }
+
+    /// [`crate::State::name`].
+    pub fn name(&self, id: impl Display) -> String {
+        crate::name(&self.state, id)
     }
 
     /// The replica its records are of, the same across instances on one
@@ -443,6 +451,7 @@ impl Instance {
     ) -> std::io::Result<Instance> {
         let voice = Arc::new(Voice {
             limb,
+            state: state.to_path_buf(),
             log: Mutex::new(log),
             out,
             described: Mutex::default(),

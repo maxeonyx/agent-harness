@@ -37,7 +37,7 @@ sleep 2
 say "systemd: one limb scope, a scope per running command, a slice per agent"
 # The brain reaches its limb through an `attach LIMB` child.
 id=$(pgrep -a -P "$(cat .drive.ignore/limbs-per-machine/pid)" | sed -n 's/.*harness-limb attach //p')
-limb=harness-limb-$id.scope
+limb=$(systemctl --user list-units "harness-limb-${id}_*.scope" --no-legend --plain | cut -d' ' -f1)
 replica=${id%%.*}
 systemctl --user list-units 'harness-*' --no-legend --plain |
     grep -E "$replica|${A%%.*}|${C%%.*}|${S%%.*}" | cut -c1-220

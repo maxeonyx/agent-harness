@@ -494,6 +494,7 @@ dependencies = [
  "harness-face-web",
  "harness-fetch",
  "harness-inputs",
+ "harness-limb",
  "harness-limb-workspace",
  "harness-pdf",
  "harness-program",

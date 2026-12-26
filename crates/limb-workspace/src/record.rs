@@ -10,7 +10,7 @@ use harness_core::id::CallId;
 /// A file per call whose command may be running, made before the command
 /// starts and removed once nothing it started is left: so an instance that
 /// starts after one was killed finds every command it left behind by the
-/// call's mark ([`crate::shell::mark`]).
+/// call's name, which it holds ([`crate::shell::unit`]).
 pub struct Marks {
     running: PathBuf,
 }
@@ -21,9 +21,11 @@ impl Marks {
         Ok(Marks { running })
     }
 
-    /// The call's command is about to start.
-    pub fn running(&self, call: CallId) -> io::Result<()> {
-        File::create(self.running.join(call.to_string()))?.sync_all()
+    /// The command of `call`, named `name`, is about to start.
+    pub fn running(&self, call: CallId, name: &str) -> io::Result<()> {
+        let mut file = File::create(self.running.join(call.to_string()))?;
+        file.write_all(name.as_bytes())?;
+        file.sync_all()
     }
 
     /// Nothing the call's command started is left.
@@ -31,13 +33,15 @@ impl Marks {
         let _ = fs::remove_file(self.running.join(call.to_string()));
     }
 
-    /// The calls whose commands may still be running: called when an
-    /// instance starts, so each belongs to an instance that has gone.
-    pub fn orphans(&self) -> io::Result<Vec<CallId>> {
+    /// The calls whose commands may still be running, and the name each has:
+    /// called when an instance starts, so each belongs to an instance that
+    /// has gone.
+    pub fn orphans(&self) -> io::Result<Vec<(CallId, String)>> {
         let mut calls = Vec::new();
         for entry in fs::read_dir(&self.running)? {
-            if let Some(call) = entry?.file_name().to_str().and_then(|n| n.parse().ok()) {
-                calls.push(call);
+            let entry = entry?;
+            if let Some(call) = entry.file_name().to_str().and_then(|n| n.parse().ok()) {
+                calls.push((call, fs::read_to_string(entry.path())?));
             }
         }
         Ok(calls)

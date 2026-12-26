@@ -6,7 +6,8 @@
 //! callability. And then that agent gets a scope per agent." Each command
 //! is `harness-call-<call>.scope` in its agent's `harness-<task>.slice`, a
 //! browser the limb launches is a scope of its own, and the limb itself is
-//! `harness-limb-<limb>.scope`, so it stays a few MiB in `systemd-cgtop`
+//! `harness-limb-<limb>.scope`, each id as the limb names it
+//! ([`crate::State::name`]), so it stays a few MiB in `systemd-cgtop`
 //! however much its agents run. A scope given no slice is made in the slice
 //! this process runs in, so whatever caps a brain (a long run's slice)
 //! caps its limb and the browsers the limb launches.

@@ -11,6 +11,7 @@ harness-face-web = { path = "../face-web" }
 harness-confined = { path = "../confined" }
 harness-fetch = { path = "../fetch" }
 harness-pdf = { path = "../pdf" }
+harness-limb = { path = "../limb" }
 harness-limb-workspace = { path = "../limb-workspace" }
 harness-program = { path = "../program" }
 harness-provider = { path = "../provider" }

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant, SystemTime};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use harness_core::id::CallId;
 use harness_limb::scope::{self, Scope};
 use harness_limb::{Limit, SHUTDOWN};
 use harness_runtime::{Cancel, Ended as TreeEnded, Group, Member};
@@ -57,15 +56,14 @@ const SHOW: Duration = Duration::from_millis(200);
 /// faster than anyone reads.
 const SHOWN: usize = 64 << 10;
 
-/// The mark a call's processes carry in their environment, which the
-/// limb's next instance finds them by if this one is killed.
-pub fn mark(call: CallId) -> String {
-    call.to_string()
-}
+/// Before a call's name ([`harness_limb::State::name`]) in its scope's.
+const CALL: &str = "harness-call-";
 
-/// The scope a call's command runs in, without `.scope`.
-pub fn unit(call: CallId) -> String {
-    format!("harness-call-{call}")
+/// The scope the command of the call named `name` runs in, without
+/// `.scope`. Its name also marks its processes, in their environment, which
+/// the limb's next instance finds them by if this one is killed.
+pub fn unit(name: &str) -> String {
+    format!("{CALL}{name}")
 }
 
 /// Every agent's slice, `harness-<task>.slice`, sits in `harness.slice`.
@@ -100,17 +98,16 @@ pub fn yield_to_the_harness() {
     }
 }
 
-/// End what the command of `call` left running when an earlier instance of
-/// the limb was killed: its marked processes, then what is left in its
-/// scope.
-pub fn end_orphan(call: CallId) -> io::Result<()> {
-    let mark = mark(call);
+/// End what the command of the call named `name` left running when an
+/// earlier instance of the limb was killed: its marked processes, then what
+/// is left in its scope.
+pub fn end_orphan(name: &str) -> io::Result<()> {
     let mut waiter = Cancel::new().waiter()?;
     let deadline = Instant::now() + SHUTDOWN;
-    let members = || harness_runtime::marked(&mark);
+    let members = || harness_runtime::marked(name);
     harness_runtime::end(&mut waiter, deadline, Some(libc::SIGTERM), members, || None)?;
-    scope::kill(&unit(call));
-    nice::kill(&unit(call));
+    scope::kill(&unit(name));
+    nice::kill(&unit(name));
     Ok(())
 }
 
@@ -154,12 +151,12 @@ pub struct Carried {
     tail: Vec<u8>,
 }
 
-/// Start `command` with `bash -c` in `dir` as the tree of processes `call`
-/// owns ([`Group`]), in `scope` (or, if `systemd-run` fails, without one,
-/// saying why), its stdout and stderr merged as a terminal shows them,
+/// Start `command` with `bash -c` in `dir` as the tree of processes the call
+/// named `name` owns ([`Group`]), in `scope` (or, if `systemd-run` fails,
+/// without one, saying why), its stdout and stderr merged as a terminal shows them,
 /// held to `timeout` if it has one.
 pub fn start(
-    call: CallId,
+    name: &str,
     command: &str,
     dir: &Path,
     scope: &Scope,
@@ -183,7 +180,7 @@ pub fn start(
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "maintenance.autoDetach")
             .env("GIT_CONFIG_VALUE_0", "false");
-        Ok((Group::spawn(&mut spawn.command, &mark(call))?, spawn))
+        Ok((Group::spawn(&mut spawn.command, name)?, spawn))
     };
     let (mut group, spawned) = spawn(Some(scope))?;
     let unscoped = match spawned.scoped() {
@@ -218,19 +215,14 @@ pub fn check(carried: &str) -> Result<(), String> {
     Truncator::carried(&carried.truncator, None, None).map(drop)
 }
 
-/// Take up the command `call` that an earlier image of the limb started,
-/// from what it carried and its descriptors ([`Watched::Moved`]), its
+/// Take up the command that an earlier image of the limb started, from what it carried and its descriptors ([`Watched::Moved`]), its
 /// output's view picking lines by `pattern` as it did. A build before the
 /// whole output had a descriptor of its own gives the first alone.
-pub fn resume(
-    call: CallId,
-    carried: &str,
-    fds: Vec<OwnedFd>,
-    pattern: Option<Regex>,
-) -> Result<Command, String> {
+pub fn resume(carried: &str, fds: Vec<OwnedFd>, pattern: Option<Regex>) -> Result<Command, String> {
     let carried: Carried =
         serde_json::from_str(carried).map_err(|e| format!("what the command carried: {e}"))?;
-    let group = Group::adopt(carried.leader, &mark(call))
+    let name = carried.unit.strip_prefix(CALL).unwrap_or_default();
+    let group = Group::adopt(carried.leader, name)
         .map_err(|e| format!("its process {}: {e}", carried.leader))?;
     let mut fds = fds.into_iter();
     let output = fds.next().ok_or("it moved without its output")?;

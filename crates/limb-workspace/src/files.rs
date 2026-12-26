@@ -123,6 +123,7 @@ impl Inner {
         report: &mut Report,
     ) -> Result<Ran, String> {
         let call = running.id;
+        let name = self.voice.name(call);
         // A time limit is for whoever waits on the result, and nobody waits
         // on a background call: it has none unless it sets one.
         let limit = match running.call.caller {
@@ -135,7 +136,7 @@ impl Inner {
         // Without this record, an instance killed now would leave the tree
         // running with nobody to end it.
         self.marks
-            .running(call)
+            .running(call, &name)
             .map_err(|e| format!("cannot record the command: {e}"))?;
         let scope = self.scope(call, &running.call.caller);
         // A program sees a failure by its throw alone, and agents write
@@ -145,7 +146,7 @@ impl Inner {
             false => input.command,
         };
         let command = shell::start(
-            call,
+            &name,
             &line,
             root,
             &scope,
@@ -168,7 +169,7 @@ impl Inner {
     ) -> Result<Ran, String> {
         let input: Bash = parse(running.input)?;
         let pattern = pattern(input.grep.as_deref())?;
-        let command = shell::resume(running.id, carried, fds, pattern)?;
+        let command = shell::resume(carried, fds, pattern)?;
         self.follow(running, command, report)
     }
 

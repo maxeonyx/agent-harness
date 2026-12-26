@@ -177,8 +177,15 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         Some(state) if !state.is_empty() => carried_browser(state)?,
         _ => CarriedBrowser::default(),
     };
+    let limb = opening.voice.limb();
+    let name = match opening.carried.as_deref() {
+        // One from a build that named it by its id alone keeps that name:
+        // Max's Edge keeps its tabs for it.
+        Some(state) if !state.is_empty() => carried.name.unwrap_or_else(|| limb.to_string()),
+        _ => opening.voice.name(limb),
+    };
     let process = match carried.launched {
-        Some(pid) => match Group::adopt(pid, &unit(&offer.set, opening.voice.limb())) {
+        Some(pid) => match Group::adopt(pid, &unit(&offer.set, &name)) {
             Ok(group) => Some(group),
             Err(e) => {
                 errln!("the browser `{}` it launched: {e}", offer.set);
@@ -198,6 +205,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
     let (events, inbox) = mpsc::channel();
     let inner = Arc::new(Inner {
         set: offer.set.clone(),
+        name,
         voice: opening.voice.clone(),
         reach: Mutex::new(reach),
         state: opening.state.clone(),
@@ -250,6 +258,9 @@ pub fn check(_offer: &Offer, state: &str, moved: &[&Moved]) -> Result<(), String
 /// reach it.
 #[derive(Default, Serialize, Deserialize)]
 struct CarriedBrowser {
+    /// [`Inner::name`].
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     launched: Option<i32>,
     /// The context its tabs are in, which each `tab` call that moves with
@@ -282,8 +293,8 @@ struct CarriedTab {
 
 /// The systemd unit a launched browser runs in, without `.scope`, which
 /// also marks its processes.
-fn unit(set: &str, limb: harness_core::id::LimbId) -> String {
-    format!("harness-{}-{limb}", set.replace(':', "-"))
+fn unit(set: &str, name: &str) -> String {
+    format!("harness-{}-{name}", set.replace(':', "-"))
 }
 
 /// The browser set of one limb.
@@ -294,6 +305,9 @@ struct Browser {
 struct Inner {
     /// Its name: the kind, or an instance of it (`browser:max`).
     set: String,
+    /// Its limb's, to systemd and to the keeper of Max's Edge
+    /// ([`harness_limb::State::name`]).
+    name: String,
     voice: Arc<Voice>,
     /// Its definition's settings: the latest the brain shipped.
     reach: Mutex<Reach>,
@@ -439,6 +453,7 @@ impl ToolSet for Browser {
         let tabs = lock(&inner.held).values().any(|h| h.target.is_some());
         let context = lock(&inner.context).take();
         let carried = CarriedBrowser {
+            name: Some(inner.name.clone()),
             launched,
             context: context.filter(|_| tabs).map(|c| c.id),
             told,
@@ -576,7 +591,7 @@ impl Inner {
             }
             (Reach::Launch { chrome, headless }, None) => {
                 let limb = self.voice.limb();
-                let unit = unit(&self.set, limb);
+                let unit = unit(&self.set, &self.name);
                 let browser = chrome::open(chrome.as_deref(), *headless, &self.state, unit, limb)?;
                 // One it launched that no longer listens is ended.
                 if let Some(launched) = browser.process
@@ -597,7 +612,7 @@ impl Inner {
                     chrome::end(old);
                 }
                 let hello = harness_edge::Hello {
-                    client: format!("{}/{}", self.voice.limb(), self.set),
+                    client: format!("{}/{}", self.name, self.set),
                     profile: profile.clone(),
                 };
                 let connected = cdp::Cdp::keeper(destination.as_deref(), &hello, events);

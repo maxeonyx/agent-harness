@@ -128,11 +128,21 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
     };
     nice::open(&state.join("bin"));
     // An instance that was killed mid-command left its processes running,
-    // each carrying its call's mark, in its call's scope.
+    // each marked with its call's name, in its call's scope.
     match inner.marks.orphans() {
         Ok(orphans) => {
-            for call in orphans.into_iter().filter(|c| !opening.moved.contains(c)) {
-                if let Err(e) = shell::end_orphan(call) {
+            for (call, name) in orphans {
+                if opening.moved.contains(&call) {
+                    continue;
+                }
+                let ended = match name.as_str() {
+                    // A build that named it by its id alone started it.
+                    "" => shell::end_orphan(&call.to_string()),
+                    name if name == inner.voice.name(call) => shell::end_orphan(name),
+                    // This state is a copy of another limb's, whose it is.
+                    _ => Ok(()),
+                };
+                if let Err(e) = ended {
                     errln!("ending what call {call} left running: {e}");
                 }
                 inner.marks.ran(call);
@@ -1135,9 +1145,10 @@ impl Inner {
         })
     }
 
-    /// What a command `call` makes is in the scope `harness-call-<call>`,
-    /// in its agent's slice, described as its agent's, by its label: systemd
-    /// writes the description to the journal, and a command may hold a secret.
+    /// What a command `call` makes is in the scope `harness-call-<call>`, by
+    /// its name ([`Voice::name`]), in its agent's slice, described as its
+    /// agent's, by its label: systemd writes the description to the journal,
+    /// and a command may hold a secret.
     pub(crate) fn scope(&self, call: CallId, caller: &Caller) -> harness_limb::scope::Scope {
         let who = match caller.owner() {
             Owner::Max => "Max".to_string(),
@@ -1148,10 +1159,10 @@ impl Inner {
                 .unwrap_or_else(|| task.to_string()),
         };
         harness_limb::scope::Scope {
-            unit: shell::unit(call),
+            unit: shell::unit(&self.voice.name(call)),
             slice: Some(match caller.task() {
-                Some(task) => format!("harness-{task}.slice"),
-                None => "harness-max.slice".into(),
+                Some(task) => format!("harness-{}.slice", self.voice.name(task)),
+                None => format!("harness-{}.slice", self.voice.name("max")),
             }),
             description: format!("{who}: {}", call.label()),
         }

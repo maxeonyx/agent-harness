@@ -19,9 +19,9 @@
 //! every agent that works through it would wait on them for good.
 //!
 //! Where there is a systemd user manager, the limb runs in a scope of its
-//! own (`harness-limb-<limb>.scope`), so it is no part of the brain's
-//! service: restarting the service leaves it running, and
-//! `systemctl --user stop` stops it like any unit. The scope is in the
+//! own (`harness-limb-<limb>.scope`, by its [`State::name`]), so it is no
+//! part of the brain's service: restarting the service leaves it running,
+//! and `systemctl --user stop` stops it like any unit. The scope is in the
 //! brain's slice, so what caps the brain caps the limb.
 //!
 //! The scope is named for the limb alone, so a brain on a copy of another's
@@ -42,9 +42,9 @@ use std::time::{Duration, Instant};
 use harness_core::id::LimbId;
 use harness_runtime::{Cancel, inside, process};
 
-use crate::State;
 use crate::scope::{end, own_slice, user_manager};
 use crate::serve::peer_pid;
+use crate::{BRAIN, State};
 
 /// How long a starting limb gets to listen.
 const START: Duration = Duration::from_secs(30);
@@ -61,7 +61,7 @@ const ASK: Duration = Duration::from_secs(60);
 const HUNG: Duration = Duration::from_secs(5 * 60);
 
 pub fn run(limb: LimbId, start_it: bool) -> Result<ExitCode, String> {
-    let state = State::enter(limb).map_err(|e| e.to_string())?;
+    let state = State::reach(limb).map_err(|e| e.to_string())?;
     let from = std::fs::metadata(state.log()).map(|m| m.len()).unwrap_or(0);
     let stream = match UnixStream::connect(state.socket()) {
         Ok(stream) => stream,
@@ -99,7 +99,7 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
         .append(true)
         .open(state.log())
         .map_err(|e| format!("{}: {e}", state.log().display()))?;
-    let unit = format!("harness-limb-{limb}");
+    let unit = format!("harness-limb-{}", state.name(limb));
     let spawn = || {
         let mut command = if user_manager() {
             let mut c = Command::new("systemd-run");
@@ -113,7 +113,11 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
         } else {
             Command::new(&exe)
         };
+        if let Some(home) = &state.home {
+            command.env("XDG_STATE_HOME", home);
+        }
         command
+            .env_remove(BRAIN)
             .arg("serve")
             .arg(limb.to_string())
             .stdin(Stdio::null())

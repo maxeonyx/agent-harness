@@ -20,6 +20,16 @@
 //! listens on, its records, the log of what it printed, and a directory
 //! per tool set. So the state is the limb's address and its lock at once.
 //!
+//! A database gets copied, to try a build on it or to restore it, and the
+//! brain on the copy has the same limbs, tasks and calls, by the same ids.
+//! Neither brain reaches the other's limb:
+//! - A state is one brain's, the first to reach it, whose database its link
+//!   `brain` names. A brain on another database has a state of its own
+//!   beside that database ([`State::reach`]).
+//! - What a limb names where every limb of this user can see it (its
+//!   systemd units, the marks on its processes, itself to Max's Edge) has
+//!   its state in it ([`State::name`]).
+//!
 //! An [`Instance`] holds the brain's rows for the limb, its records, which
 //! it says through its [`Voice`], and its tool sets, each a [`ToolSet`]
 //! opened from one of the definition's offers on its own, so one that
@@ -48,9 +58,9 @@
 //!   participant sets as Its tool sets
 //!   Note over brain: A task needs a limb that is not connected<br/>State::todo: Todo::Connect
 //!   brain->>attach: Start the link, whose stdin and stdout are the brain's end<br/>harness-limb attach LIMB
-//!   attach->>attach: Look for the limb's socket<br/>attach::run: State::enter, connect
+//!   attach->>attach: Look for the limb's socket<br/>attach::run: State::reach, connect
 //!   alt Nothing is listening
-//!     attach->>serve: Start the limb in harness-limb-LIMB.scope, if there is a user manager<br/>attach::start: serve LIMB
+//!     attach->>serve: Start the limb in a scope of its own, if there is a user manager<br/>attach::start: serve LIMB
 //!     serve->>serve: Detach below a reaper, take the lock, listen on the socket, open its records<br/>serve::run: setsid, reaper, Instance::open
 //!     attach->>serve: Connect, tried every 50 ms for up to 30 s
 //!   else A limb already runs, as it does after a brain restart
@@ -102,6 +112,7 @@ pub use set::{
 };
 pub use voice::{CallRow, Carrying, Instance, Outside, Report, Rows, Voice, instant, lock, now};
 
+use std::fmt::Display;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -109,7 +120,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use harness_core::id::LimbId;
+use harness_core::id::{LimbId, ValueId};
 use harness_core::limb::LimbUp;
 
 /// How long a limb runs on with no brain linked: long enough for a crashed
@@ -123,6 +134,10 @@ pub const SHUTDOWN: Duration = Duration::from_secs(5);
 
 /// What a limb ships, in order: to the link while there is one.
 pub type Out = Box<dyn Fn(LimbUp) + Send + Sync>;
+
+/// The environment variable that tells `attach` and `stop` which brain
+/// reaches the limb: its database's real path.
+pub const BRAIN: &str = "HARNESS_BRAIN_DB";
 
 /// How the limb's own commands are run.
 const USAGE: &str = "usage: harness-limb attach [--existing] <limb> | serve <limb> [--carried FILE | --check FILE] | stop <limb>";
@@ -169,7 +184,11 @@ fn parse(limb: &str) -> Result<LimbId, String> {
 }
 
 /// One limb's state on its host: `$XDG_STATE_HOME/harness/limbs/<limb>`.
-pub struct State(PathBuf);
+pub struct State {
+    dir: PathBuf,
+    /// The `$XDG_STATE_HOME` it is in, if not this process's.
+    home: Option<PathBuf>,
+}
 
 impl State {
     /// Make the limb's state, and work in it: its socket is named relative
@@ -183,15 +202,51 @@ impl State {
                     .join(".local/state")
             }
         };
+        State::within(&base, limb)
+    }
+
+    /// [`State::enter`] it as the brain that [`BRAIN`] names: if another
+    /// brain's limb has that state, in one beside the brain's database.
+    pub fn reach(limb: LimbId) -> io::Result<State> {
+        let state = State::enter(limb)?;
+        let Some(brain) = std::env::var_os(BRAIN) else {
+            return Ok(state);
+        };
+        let claim = state.dir.join("brain");
+        let failed = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", claim.display()));
+        match std::os::unix::fs::symlink(&brain, &claim) {
+            Ok(()) => return Ok(state),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(e)),
+        }
+        if std::fs::read_link(&claim).map_err(failed)? == Path::new(&brain) {
+            return Ok(state);
+        }
+        let mut home = brain;
+        home.push("-state");
+        let home = PathBuf::from(home);
+        let mut state = State::within(&home, limb)?;
+        state.home = Some(home);
+        Ok(state)
+    }
+
+    fn within(base: &Path, limb: LimbId) -> io::Result<State> {
         let dir = base.join("harness/limbs").join(limb.to_string());
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::env::set_current_dir(&dir))
-            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))?;
-        Ok(State(dir))
+            .and_then(|()| dir.canonicalize())
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
+            .map(|dir| State { dir, home: None })
     }
 
     pub fn dir(&self) -> &Path {
-        &self.0
+        &self.dir
+    }
+
+    /// `id` as this limb names it where every limb of this user can see it:
+    /// `<id>_<its state's digest>`.
+    pub fn name(&self, id: impl Display) -> String {
+        name(&self.dir, id)
     }
 
     /// Its socket, relative to the state, which is the working directory.
@@ -201,18 +256,18 @@ impl State {
 
     /// What the limb printed, every instance of it.
     pub fn log(&self) -> PathBuf {
-        self.0.join("log")
+        self.dir.join("log")
     }
 
     /// What a limb moving onto another build carries into its new image
     /// ([`harness_core::limb::Carried`]).
     pub fn carried(&self) -> PathBuf {
-        self.0.join("carried.json")
+        self.dir.join("carried.json")
     }
 
     /// Its records: the replica its state is.
     pub fn records(&self) -> PathBuf {
-        self.0.join("limb.sqlite")
+        self.dir.join("limb.sqlite")
     }
 
     /// The lock one instance holds while it runs, if no instance holds it.
@@ -221,7 +276,7 @@ impl State {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.0.join("lock"))?;
+            .open(self.dir.join("lock"))?;
         // SAFETY: flock on a descriptor this function owns.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Some(file));
@@ -248,6 +303,12 @@ impl State {
             None => format!("it ended saying nothing; see {}", self.log().display()),
         }
     }
+}
+
+/// [`State::name`], of the limb whose state is `dir`.
+fn name(dir: &Path, id: impl Display) -> String {
+    let state = ValueId::of(dir.as_os_str().as_encoded_bytes()).to_string();
+    format!("{id}_{state:.8}")
 }
 
 /// What a panic said, for a call or a set that it failed.

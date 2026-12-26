@@ -20,11 +20,16 @@ use std::thread::{self, JoinHandle};
 
 use harness_core::id::LimbId;
 use harness_face_web::Feed;
+use harness_limb::BRAIN;
 
 use crate::link::{self, Conn, Said};
 
 /// The directory `--limbs` named, set once as the brain starts.
 pub static LIMBS: OnceLock<PathBuf> = OnceLock::new();
+
+/// The brain's database, by its real path, set once it is open: whose the
+/// limbs it reaches are ([`harness_limb::BRAIN`]).
+pub static DB: OnceLock<PathBuf> = OnceLock::new();
 
 /// The `harness-limb` the brain starts: in [`LIMBS`] if it was named, so a
 /// rehearsal can meet another build's limb, and beside its own otherwise.
@@ -35,9 +40,17 @@ pub fn program() -> io::Result<PathBuf> {
     }
 }
 
+/// `harness-limb`, told whose limbs it reaches.
+fn harness_limb() -> io::Result<Command> {
+    let program = program()?;
+    let mut command = Command::new(program);
+    command.envs(DB.get().map(|db| (BRAIN, db)));
+    Ok(command)
+}
+
 /// Have `limb` stopped, with its calls, by a child that ends once it has.
 pub fn stop(limb: LimbId) -> io::Result<Child> {
-    Command::new(program()?)
+    harness_limb()?
         .arg("stop")
         .arg(limb.to_string())
         .stdin(Stdio::null())
@@ -77,8 +90,8 @@ impl Process {
         feed: Feed,
         said: impl Fn(Conn, Said) + Send + 'static,
     ) -> io::Result<Process> {
-        let program = program()?;
-        let mut child = Command::new(&program)
+        let mut command = harness_limb()?;
+        let mut child = command
             .arg("attach")
             .args(existing.then_some("--existing"))
             .arg(limb.to_string())
@@ -87,7 +100,12 @@ impl Process {
             .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", program.display())))?;
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("{}: {e}", command.get_program().display()),
+                )
+            })?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {

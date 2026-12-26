@@ -21,7 +21,7 @@ use crate::{SHUTDOWN, State, serve};
 const EXIT: Duration = Duration::from_secs(10);
 
 pub fn run(limb: LimbId) -> Result<ExitCode, String> {
-    let state = State::enter(limb).map_err(|e| e.to_string())?;
+    let state = State::reach(limb).map_err(|e| e.to_string())?;
     if !state.running() {
         return Ok(ExitCode::SUCCESS);
     }

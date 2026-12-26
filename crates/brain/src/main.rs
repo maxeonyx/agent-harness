@@ -791,6 +791,8 @@ fn run() -> Result<(), Failed> {
         yield_the_disk(false);
     }
     (decider.storage().write_back()).map_err(|e| format!("the database's log: {e}"))?;
+    let real = (db.canonicalize()).map_err(|e| format!("{}: {e}", db.display()))?;
+    let _ = process::DB.set(real);
     let inbox = Inbox::new();
     inbox.signals()?;
     face.open(inbox.include());
