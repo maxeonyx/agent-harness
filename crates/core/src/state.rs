@@ -1145,9 +1145,6 @@ impl State {
                     return Err(Rejected::Exists);
                 }
                 let matcher = redaction.matcher();
-                if (self.names()).any(|name| matcher.matches(name.as_bytes()).next().is_some()) {
-                    return Err(Rejected::Named);
-                }
                 let named: Vec<(TaskId, String)> = (self.tasks.iter())
                     .filter_map(|(id, task)| Some((*id, matcher.mask_text(&task.name)?)))
                     .collect();
@@ -1181,9 +1178,13 @@ impl State {
         Ok(())
     }
 
-    /// The names that records go by and no id stands for: masked in one, it
-    /// would be of another tool, role, model or directory.
-    fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
+    /// Whether `redaction` would take out a name that records go by and no
+    /// id stands for: masked in one, it would be of another tool, role, model
+    /// or directory. To be asked before [`RedactionEvent::Made`] is stated:
+    /// the fold takes in one already stated whatever it finds, since refusing
+    /// it would open the door again.
+    pub fn takes_a_name(&self, redaction: &Redaction) -> bool {
+        let matcher = redaction.matcher();
         let roles = self.roles.values().flat_map(|role| {
             let own = [&role.name, &role.model];
             own.into_iter().chain(&role.tools)
@@ -1191,8 +1192,9 @@ impl State {
         let called = self.calls.values().map(|call| &call.call.tool);
         let dirs = self.prepared.keys().map(|(_, dir)| dir.to_string_lossy());
         (roles.chain(called))
-            .map(|name| name.as_str().into())
+            .map(|name| Cow::from(name.as_str()))
             .chain(dirs)
+            .any(|name| matcher.matches(name.as_bytes()).next().is_some())
     }
 
     /// What is kept out of the record, for the door every batch goes through

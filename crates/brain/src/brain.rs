@@ -2486,11 +2486,22 @@ you as a message when it settles. {finish}"
         })
     }
 
+    /// Take out of `batch` what redactions keep out of the record.
+    fn redact(&self, batch: &mut Batch) {
+        let Some(matcher) = self.state().keeps_out() else {
+            return;
+        };
+        let left = batch.redact(&matcher);
+        if left > 0 {
+            errln!(
+                "harness-brain: {left} facts hold a text that was redacted, where it can't be taken out"
+            );
+        }
+    }
+
     /// Say the brain's own batch, or, if the state refuses it, nothing.
     pub(crate) fn say(&mut self, mut batch: Batch) -> Acted {
-        if let Some(matcher) = self.state().keeps_out() {
-            batch.redact(&matcher);
-        }
+        self.redact(&mut batch);
         let started: Vec<Running> = batch.facts.iter().filter_map(starts).collect();
         for running in &started {
             self.feed.start(*running);
@@ -2516,10 +2527,8 @@ you as a message when it settles. {finish}"
     /// see, in its standing; it is not a bug.
     fn include(&mut self, mut record: Record) {
         let from = record.at;
-        if let Said::Said(batch) = &mut record.what
-            && let Some(matcher) = self.state().keeps_out()
-        {
-            batch.redact(&matcher);
+        if let Said::Said(batch) = &mut record.what {
+            self.redact(batch);
         }
         let facts = match &record.what {
             Said::Said(batch) => batch.facts.clone(),

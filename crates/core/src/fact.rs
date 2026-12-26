@@ -364,38 +364,56 @@ impl Batch {
     /// Take out what `matcher` finds, as is done to every batch before it is
     /// folded or stored: from its values, which keep their names, and from
     /// what its facts say themselves, such as a chat's name, which is its
-    /// first words. A fact that can't be masked ([`Fact::masked`]) is left as
-    /// it is.
-    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) {
+    /// first words. Returns how many facts hold a text and can't be masked
+    /// ([`Unmaskable`]): each is left as it is.
+    pub fn redact<M: AsRef<str>>(&mut self, matcher: &Matcher<M>) -> usize {
         for value in &mut self.values {
             value.redact(matcher);
         }
+        let mut left = 0;
         for fact in &mut self.facts {
-            if let Some(masked) = fact.masked(matcher) {
-                *fact = masked;
+            match fact.masked(matcher) {
+                Ok(Some(masked)) => *fact = masked,
+                Ok(None) => {}
+                Err(Unmaskable) => left += 1,
             }
         }
+        left
     }
 }
 
+/// A fact holds a text to take out, and can't lose it and stay the same fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unmaskable;
+
 impl Fact {
-    /// This with what `matcher` finds taken out of its own words: `None` if
-    /// that is nothing, or if the rest would not be left as it was.
+    /// This with what `matcher` finds taken out of its own words, or `None` if
+    /// that is nothing.
     ///
     /// The text may also be part of what is no words: an id, or one of the
     /// words facts are written in, such as a field's name. Masked, an id
     /// doesn't parse, and a field is read as missing. So what is read back
     /// must be, to the letter, what was masked, of the same values.
-    pub fn masked<M: AsRef<str>>(&self, matcher: &Matcher<M>) -> Option<Fact> {
+    pub fn masked<M: AsRef<str>>(&self, matcher: &Matcher<M>) -> Result<Option<Fact>, Unmaskable> {
         if let Fact::Unknown(Unknown(raw)) = self {
-            let masked = RawValue::from_string(matcher.mask_text(raw.get())?).ok()?;
-            return Some(Fact::Unknown(Unknown(masked)));
+            let Some(json) = matcher.mask_text(raw.get()) else {
+                return Ok(None);
+            };
+            let masked = RawValue::from_string(json).map_err(|_| Unmaskable)?;
+            return Ok(Some(Fact::Unknown(Unknown(masked))));
         }
-        let json = matcher.mask_text(&serde_json::to_string(self).ok()?)?;
-        let masked: Fact = serde_json::from_str(&json).ok()?;
+        let json = serde_json::to_string(self).map_err(|_| Unmaskable)?;
+        let Some(json) = matcher.mask_text(&json) else {
+            return Ok(None);
+        };
+        let masked: Fact = serde_json::from_str(&json).map_err(|_| Unmaskable)?;
         let same = masked.values() == self.values()
             && serde_json::to_string(&masked).is_ok_and(|again| again == json);
-        same.then_some(masked)
+        if same {
+            Ok(Some(masked))
+        } else {
+            Err(Unmaskable)
+        }
     }
 }
 
@@ -559,9 +577,6 @@ pub enum Rejected {
     /// live agent it started, or another of Max's chats when it is one
     /// ([`crate::message::Kin`]).
     Unreachable,
-    /// It would take a name out of the record: of a role, a model or a tool,
-    /// or a directory agents work in ([`crate::redaction`]).
-    Named,
 }
 
 impl std::fmt::Display for Rejected {
@@ -630,9 +645,6 @@ impl std::fmt::Display for Rejected {
                 "the task would wait on nothing; say something with the change, or abandon it"
             }
             Rejected::Unreachable => "a message to a task its sender cannot reach",
-            Rejected::Named => {
-                "takes out a name the harness goes by: a role's, a model's, a tool's, or a directory's that agents work in"
-            }
         };
         f.write_str(said)
     }

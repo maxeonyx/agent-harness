@@ -263,11 +263,15 @@ impl Store {
     /// and never for the many pages, all over a large file, that a thousand
     /// before it changed. Should the thread fail or fall behind, the commit
     /// that takes the log past [`LOG_BYTES`] does it.
+    ///
+    /// Only a brain does this, and from then on what it deletes or replaces is
+    /// overwritten, so the file doesn't keep what a redaction took out.
     pub fn write_back(&self) -> Result<(), Error> {
         let page: i64 = (self.db).pragma_query_value(None, "page_size", |row| row.get(0))?;
         let db = Connection::open(&self.path)?;
         durable(&db)?;
         (self.db).pragma_update(None, "wal_autocheckpoint", LOG_BYTES / page)?;
+        (self.db).pragma_update(None, "secure_delete", true)?;
         thread::spawn(move || {
             let mut said = false;
             loop {
@@ -394,8 +398,7 @@ impl Store {
     /// Delete some of the values that no record held here names, for about
     /// [`COLLECTING`], and return whether more may be left. Once none is,
     /// the space they leave is given back if it is large and most of the
-    /// file, or else later values reuse it, and the log is cut, so nothing
-    /// deleted can be read from either file.
+    /// file; otherwise later values reuse it.
     ///
     /// Only for a replica whose values are read by nothing but
     /// [`Storage::load`]: a brain reads its own by id, long after, so a
@@ -445,7 +448,7 @@ impl Store {
     }
 
     /// Give the file's free space back, if it is large and most of the
-    /// file, since it costs a copy of what is not free; and the log's.
+    /// file: it costs a copy of what is not free.
     fn shrink(&self) -> Result<(), Error> {
         let pragma = |name| {
             self.db
@@ -453,10 +456,11 @@ impl Store {
         };
         let free = pragma("freelist_count")?;
         if free * pragma("page_size")? > FREE_BYTES && free > pragma("page_count")? / 2 {
-            self.db.execute_batch("VACUUM")?;
+            // The file is cut when the log is written back to it.
+            self.db
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(PASSIVE)")?;
         }
-        // The file is cut when the log is written back to it.
-        Ok(self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?)
+        Ok(())
     }
 
     /// Every stored value's id and size in bytes, without its bytes.
@@ -505,9 +509,8 @@ fn retain(tx: &Transaction, fold: &str, back: Option<&str>, whole: bool) -> Resu
 }
 
 /// Make each commit on `db` survive a crash of the machine once it
-/// returns, and what it deletes unreadable in the file.
+/// returns.
 fn durable(db: &Connection) -> Result<(), Error> {
-    db.pragma_update(None, "secure_delete", true)?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "journal_size_limit", LOG_BYTES)?;

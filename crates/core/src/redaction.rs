@@ -117,19 +117,17 @@ impl Print {
     /// text, so a private key is one a line. Also how many characters are in
     /// runs that can't be, and would stay where they are.
     pub fn of(secret: &str) -> (Vec<Print>, usize) {
-        let plain = |c: char| matches!(c, ' '..='~') && c != '"' && c != '\\';
-        let number = |b: u8| b.is_ascii_digit() || b"+-.eE".contains(&b);
         let mut left = 0;
         let mut texts = Vec::new();
-        for run in secret.split(|c| !plain(c)).map(str::trim) {
-            let Some(word) = run.as_bytes().first_chunk() else {
+        for run in secret
+            .split(|c: char| !(c.is_ascii() && plain(c as u8)))
+            .map(str::trim)
+        {
+            let word = run.as_bytes().first_chunk();
+            let Some(word) = word.filter(|_| whole(run.as_bytes())) else {
                 left += run.len();
                 continue;
             };
-            if run.bytes().all(number) {
-                left += run.len();
-                continue;
-            }
             let print = Print {
                 len: run.len() as u32,
                 first: first(word),
@@ -147,10 +145,24 @@ impl Print {
         self.len as usize
     }
 
-    /// Whether `bytes` start with its text.
+    /// Whether `bytes` start with its text. A digest that was given ([`named`])
+    /// may be of bytes that can't be a print's text, which are never found.
     fn starts(&self, bytes: &[u8]) -> bool {
-        (bytes.get(..self.length())).is_some_and(|text| Digest::of(text) == self.digest)
+        (bytes.get(..self.length()))
+            .is_some_and(|text| Digest::of(text) == self.digest && whole(text))
     }
+}
+
+/// Whether `byte` is a character that ends nothing in JSON.
+fn plain(byte: u8) -> bool {
+    matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\'
+}
+
+/// Whether `text`, taken out, leaves whole what is around it: it is
+/// [`plain`], and not only the characters of a number.
+fn whole(text: &[u8]) -> bool {
+    let number = |b: &u8| b.is_ascii_digit() || b"+-.eE".contains(b);
+    text.iter().all(|b| plain(*b)) && !text.iter().all(number)
 }
 
 /// What `secret-name` prints for a secret it was given on its standard input,
@@ -335,6 +347,6 @@ impl<M: AsRef<str>> Matcher<M> {
     /// [`Matcher::mask`], of text.
     pub fn mask_text(&self, text: &str) -> Option<String> {
         (self.mask(text.as_bytes()))
-            .map(|masked| String::from_utf8(masked).expect("a print's text is ASCII"))
+            .map(|masked| String::from_utf8(masked).expect("all it finds is ASCII (`whole`)"))
     }
 }
