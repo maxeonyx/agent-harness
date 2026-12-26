@@ -330,6 +330,7 @@ impl Seeding {
                         "harness-brain: swept a seed of its state, which held what was redacted: until \
                          one doesn't, a restart folds every record"
                     ),
+                    Err(Error::Stopped) => {}
                     Err(why) => {
                         errln!("harness-brain: old seeds of its state stay on disk: {why}");
                     }

@@ -68,9 +68,10 @@ impl Shelf {
     }
 
     /// Delete every file here but those of the seeds `named`, and one a
-    /// process still writes, until `stop` is set; and of those named, each
-    /// that holds a text of `keeps_out`. Its row is then no seed. Returns how
-    /// many of those there were.
+    /// process still writes; and of those named, each that holds a text of
+    /// `keeps_out`. Its row is then no seed. Returns how many of those there
+    /// were, or [`Error::Stopped`] if `stop` was set before it had looked at
+    /// them all.
     pub fn sweep<M: AsRef<str>>(
         &self,
         named: &BTreeSet<ValueId>,
@@ -88,7 +89,7 @@ impl Shelf {
         for file in files {
             let file = file.map_err(failed)?;
             if stop.load(Ordering::Relaxed) {
-                return Ok(held);
+                return Err(Error::Stopped);
             }
             let kept = |name: &str| match name.strip_prefix("writing-") {
                 Some(process) => Path::new("/proc").join(process).exists(),
