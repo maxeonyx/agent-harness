@@ -58,16 +58,18 @@ export const getJson = (url, doing, fallback, init) => fetch(url, init)
 // What `url` serves, its JSON or its `text`, asked for again until it
 // comes, at most 5 s apart: what shows it would otherwise wait for good on
 // a read made as the brain relaunched or the device was offline. A
-// second failure in a row is reported: one alone is a blip nobody sees, or
-// the page going (a reload, a closed tab), which ends its reads first. Null
+// second failure in a row is reported if the brain answered: one alone is a
+// blip nobody sees, and no answer, or one from the way to it (a proxy's 502
+// and up), is the connection down, which `dev/uptime-probe` watches. Null
 // once `signal` is aborted.
 export async function fetched(url, doing, signal, as = "json") {
   for (let tries = 0; !signal.aborted; tries++) {
+    let r;
     try {
-      const r = await fetch(url, { cache: "no-store", signal });
+      r = await fetch(url, { cache: "no-store", signal });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return await r[as]();
-    } catch (e) { if (tries === 1 && !signal.aborted) fail(doing, e); }
+    } catch (e) { if (tries === 1 && r?.status < 502 && !signal.aborted) fail(doing, e); }
     await new Promise((next) => setTimeout(next, Math.min(5, 2 ** tries) * 1000));
   }
   return null;

@@ -21,8 +21,10 @@
 #   2026-12-17 20:45:01 NZDT face=200/3ms dictation=true tunnel=302/116ms cloudflared=0 io=2.57/2.57 memory=0.00/0.00 cpu=23.09/0.00 compilers=3
 # face: the brain's /wiring, status and latency (000 is no answer within
 # 5 s); dictation: whether that face can dictate; tunnel:
-# https://harness.maxeonyx.com through cloudflared (Cloudflare Access's 302
-# is up); cloudflared: its ERR and WRN lines since the last probe; io,
+# https://harness.maxeonyx.com (Cloudflare Access's 302 is up), or, on the
+# machine that runs its cloudflared, what that says when it has no connection
+# (503, or 000 while it restarts): Access answers with the tunnel down too;
+# cloudflared: its ERR and WRN lines since the last probe; io,
 # memory, cpu: /proc/pressure avg10, some/full; compilers: rustc processes
 # running. Every 5 min the line ends with press=: a real press of the
 # microphone, 1 s of silence through the face's /dictation to the
@@ -71,11 +73,16 @@ probe() {
   local body port
   port=$(port)
   body=$(mktemp "$state/wiring.XXXXXX")
-  local face tunnel dictation errors compilers
+  local face tunnel ready dictation errors compilers
   face=$(get "http://127.0.0.1:${port:-0}/wiring" "$body" || true)
   dictation=$(jq -r '.dictation | if . == null then "unknown" else tostring end' "$body" 2>/dev/null || echo unknown)
   rm -f "$body"
   tunnel=$(get https://harness.maxeonyx.com/ /dev/null || true)
+  if systemctl cat cloudflared.service &>/dev/null; then
+    # The first port cloudflared tries for its metrics.
+    ready=$(get http://127.0.0.1:20241/ready /dev/null || true)
+    [[ $ready == 200/* ]] || tunnel=$ready
+  fi
   local since=()
   [ -e "$state/cloudflared.cursor" ] || since=(-n 0)
   errors=$(journalctl -u cloudflared.service --cursor-file="$state/cloudflared.cursor" "${since[@]}" \
