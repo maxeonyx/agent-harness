@@ -676,11 +676,20 @@ fn place(root: &Path, path: &str) -> Place {
 }
 
 /// What is in the file at `path`. Only a file: a pipe with no writer never
-/// opens, and a device may never end.
+/// opens, and a device may never end. And not a database in use, which has a
+/// `-shm` beside it: this process may be the one that uses it, as its limb's
+/// own, and closing either file would drop every lock SQLite holds on it here
+/// (fcntl(2)), so that another process's writes could damage it.
 fn contents(path: &Path) -> io::Result<Vec<u8>> {
     let meta = fs::metadata(path)?;
     if !meta.is_file() {
         return Err(io::Error::other("it is not a file"));
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push("-shm");
+    if path.as_os_str().as_encoded_bytes().ends_with(b"-shm") || Path::new(&beside).exists() {
+        let why = "it is an SQLite database in use, which only SQLite can open safely: query it from `bash`";
+        return Err(io::Error::other(why));
     }
     if meta.len() > FILE_LIMIT {
         let (is, most) = (meta.len() >> 20, FILE_LIMIT >> 20);
