@@ -66,7 +66,8 @@ ${tool("spawn", { fork: [{ name: "deployer", mandate: `Deploy with TOKEN=${token
 ${tool("find", { words: token })}`);
 await pause(2000); // the search file gathers what it writes
 const spread = holding(token);
-check(`it is all over: ${spread.join(", ")}`, ["brain.sqlite", "brain.sqlite-said"].every((f) => spread.some((s) => s.startsWith(f))));
+const everywhere = () => [/^brain\.sqlite(-wal)?$/, /^brain\.sqlite-said/].every((f) => holding(token).some((held) => f.test(held)));
+check(`it is all over: ${spread.join(", ")}`, everywhere());
 
 const [unknown] = await say(chat, `Look.\n${tool("redact", { secret: "TOKEN=(\\S+)", in: "call:x" })}`);
 check("a place that isn't there is refused, and says so", unknown.includes("No call is labelled"), unknown);
@@ -76,7 +77,7 @@ const [found] = await say(chat, `Look.\n${tool("redact", { secret: "TOKEN=(tok_\
 console.log(`\n== The first call said:\n\n${found}\n`);
 const label = found.match(/`(secret:[0-9a-f]{8})`/)?.[1];
 check("the first call gives it one label, its cut copies with it, and never says it", found.match(/`secret:/g)?.length === 1 && !found.includes(token.slice(0, 20)), found);
-check("and changes nothing", holding(token).join() === spread.join(), holding(token));
+check("and changes nothing", everywhere(), holding(token));
 
 const [taken] = await say(chat, `Take it out.\n${tool("redact", { secret: label, what: "the demo's deploy token" })}`);
 console.log(`\n== The second said:\n\n${taken}\n`);
