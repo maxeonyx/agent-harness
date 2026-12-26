@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# A long-lived brain's records, kept off this machine: every night, into a
+# restic repository of its own on Max's Backblaze B2.
+#
+#   dev/backup NAME install        back it up nightly, as the user timer
+#                                  harness-NAME-backup.timer
+#   dev/backup NAME                back up now (what the timer runs)
+#   dev/backup NAME restore OUT    write the newest backup to OUT, a new database
+#   dev/backup NAME restic ARG...  any restic command on the repository
+#   dev/backup NAME dump           print the database as SQL (what is backed up)
+#
+# # Restoring
+#
+# On this machine, `dev/backup NAME restore OUT`. It takes the newest;
+# `restic snapshots` lists the others. Then, with the brain stopped, OUT
+# takes the place of ~/.local/share/agent-harness/NAME/brain.sqlite, and the
+# files beside it named brain.sqlite-* go: they are the old one's.
+#
+# On a new machine, with restic, sqlite3 and a clone:
+#
+#   1. export B2_ACCOUNT_ID and B2_ACCOUNT_KEY (an application key for the
+#      bucket, made in Max's Backblaze account), RESTIC_PASSWORD (Immich's
+#      backup's, which he keeps off this machine) and
+#      RESTIC_REPO_B2=b2:maxeonyx-backup:
+#   2. dev/backup NAME restore ~/.local/share/agent-harness/NAME/brain.sqlite
+#   3. dev/backup NAME restic restore latest --tag files --target DIR, for the
+#      units, whose ExecStart has the brain's flags, and the pages
+#   4. dev/serve NAME PORT FLAG..., then Max signs in to Claude on its page,
+#      then dev/serve NAME PORT --follow, dev/uptime-probe install NAME and
+#      dev/backup NAME install
+#
+# # What is kept
+#
+# Two snapshots a night. `records`: the database as brain.sql, but for the
+# claude.ai login a brain may keep there, since a copy of a login goes stale
+# and is one more to leak: he signs in again. `files`: the pages agents made for
+# Max, and the harness's units. Left out is what is made again
+# (seeds, indexes, builds), what git holds, and limbs' own state, which is
+# only of calls under way.
+#
+# Seven days are kept, and nothing older: the database holds its whole
+# history, so an older copy adds little, and what is deleted from the
+# database for good reason, a secret above all, stays in the copies until
+# they expire. To have it gone at once: back up, then
+#   dev/backup NAME restic forget --group-by tags --keep-last 1 --prune --max-unused 0
+#
+# # Why SQL
+#
+# It is read in one read transaction, so it is one moment's, takes no lock
+# the brain waits for, and writes nothing here; the write-ahead log grows
+# while it is read, and is written back after. Rows are only ever added, so each night's
+# SQL is the last one's with more in it, and restic uploads what is new. The
+# file itself isn't so: `value`'s index is keyed by hash, so a day writes to
+# pages all over it (4,402 of them, in a fifth of all 1.2 MB stretches, on
+# 26 Dec 2026), and each stretch would go up again. A damaged page ends the
+# backup in an error, where sqlite3's own `.dump` leaves its rows out and
+# succeeds.
+#
+# # When it fails
+#
+# It is tried three times, 20 minutes apart; then its unit has failed.
+# ~/.local/state/agent-harness/NAME/backed-up is touched when a backup has
+# passed. dev/uptime-probe tells the harness's engineer of a failed unit, and of
+# a backed-up that is over 36 hours old, whatever the reason: the timer
+# gone, or never firing. To retire it, delete that file and the units.
+#
+# The credentials are Immich's (/var/lib/immich/.config/restic), read with
+# sudo each time so that there is one copy of them. The repository is apart from
+# Immich's, so that neither's lock, retention or failure touches the other.
+set -euo pipefail
+
+die() { echo "dev/backup: $*" >&2; exit 1; }
+usage="usage: dev/backup NAME [install | restore OUT | restic ARG... | dump]"
+[[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "$usage"
+name=$1 verb=${2:-run}
+shift $(($# < 2 ? $# : 2))
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness/$name
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+passed=${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/$name/backed-up
+unit=harness-$name-backup
+secrets=/var/lib/immich/.config/restic
+
+restic() {
+    if [[ -z ${B2_ACCOUNT_KEY:-} ]]; then
+        local settings
+        settings=$(sudo -n cat "$secrets/env") || die "cannot read $secrets/env"
+        set -a
+        # shellcheck disable=SC1090 # Immich's settings, not a script.
+        source <(echo "$settings")
+        set +a
+        unset RESTIC_PASSWORD_FILE
+        export RESTIC_PASSWORD_COMMAND="sudo -n cat $secrets/password"
+    fi
+    # The bucket is Immich's. An upload leaves room for his page and dictation.
+    command restic --repo "${RESTIC_REPO_B2%:*}:agent-harness/$name" --limit-upload 5120 "$@"
+}
+
+dump() {
+    local db="file:$data/brain.sqlite?mode=ro" tables table
+    tables=$(sqlite3 "$db" "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT IN ('login') AND name NOT LIKE 'sqlite_%'")
+    [[ -n $tables ]] || die "$data/brain.sqlite has no tables"
+    local read=("BEGIN" "SELECT 'BEGIN;'" "SELECT 'PRAGMA user_version = ' || user_version || ';' FROM pragma_user_version")
+    for table in $tables; do
+        read+=(".mode list" "SELECT sql || ';' FROM sqlite_schema WHERE tbl_name = '$table' AND sql IS NOT NULL"
+            ".mode insert $table" "SELECT * FROM \"$table\"")
+    done
+    exec sqlite3 -bail "$db" "${read[@]}" ".mode list" "SELECT 'COMMIT;'"
+}
+
+run() {
+    restic backup --tag records --stdin-filename brain.sql --stdin-from-command -- "$0" "$name" dump
+    restic backup --tag files ~/agent-harness-workspace/pages "$units"/harness-*
+    # A run cut short leaves its lock, which would refuse what follows.
+    restic unlock
+    restic forget --group-by tags --keep-daily 7 --prune --max-unused 0
+    restic check
+    touch "$passed"
+}
+
+restore() {
+    [[ $# -eq 1 ]] || die "$usage"
+    [[ ! -e $1 ]] || die "$1 exists: name a new file"
+    # Cut short, it has no COMMIT, and leaves a database with nothing in it.
+    restic dump --tag records latest brain.sql | (umask 077 && sqlite3 -bail "$1")
+    [[ $(sqlite3 "$1" "PRAGMA integrity_check") == ok ]] || die "$1 is damaged"
+    sqlite3 "$1" "SELECT 'restored ' || count(*) || ' records, the last said ' || datetime(max(clock) / 1000, 'unixepoch') || ' UTC' FROM record"
+}
+
+install() {
+    local script=$data/build/dev/backup
+    [[ -x $script ]] || die "$script is not there: relaunch $name onto main first"
+    local found=0
+    restic cat config >/dev/null 2>&1 || found=$?
+    case $found in
+        0) ;;
+        10) restic init ;; # It isn't there yet.
+        *) die "the repository can't be opened: dev/backup $name restic cat config" ;;
+    esac
+    cat >"$units/$unit.service" <<UNIT
+[Unit]
+Description=Back up the brain $name to Backblaze B2 (dev/backup)
+StartLimitIntervalSec=12h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+Slice=harness.slice
+Nice=19
+IOSchedulingClass=idle
+# What it reads fills its own page cache, and not the brain's.
+MemoryHigh=1G
+TimeoutStartSec=6h
+Restart=on-failure
+RestartSec=20min
+ExecStart=$script $name
+UNIT
+    cat >"$units/$unit.timer" <<UNIT
+[Unit]
+Description=Back up the brain $name every night
+
+[Timer]
+OnCalendar=*-*-* 04:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+    # From here on, no backup for 36 hours is told.
+    [[ -e $passed ]] || touch "$passed"
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$unit.timer"
+    systemctl --user list-timers --no-pager "$unit.timer"
+}
+
+case $verb in
+    run | restore | restic | dump | install) "$verb" "$@" ;;
+    *) die "$usage" ;;
+esac

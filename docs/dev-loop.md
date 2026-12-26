@@ -27,5 +27,6 @@ Which commit a brain runs is the first line of its log, and `harness-brain --ver
 - **Before the switch**, the relaunch rehearses the new build beside the running one, only reading his database: it folds his records, his provider answers it, and its page draws his chats.
 - **At the switch**, if the new build doesn't open, or dies in its first 3 minutes, the build before takes over again by itself. His records are only ever added to.
 - **After it**, a timer looks at whether the harness answers (`dev/uptime-probe`) and what its log says by build (`dev/signals`), and tells the harness's engineer of each new cause, as `dev/follow` does of a failed relaunch or a red `main`. The engineer is a standing task in the brain, or runs outside it when the brain is down (`dev/tell`), so nobody waits for an error, and none is handed to Max.
+- **If the disk dies**, last night's copy of the home brain's records is on Backblaze (`dev/backup`, which has the steps to restore it).
 
 So a mistake is fixed on `main`, and a review is only for what can't be undone: a change to how his stored data is written or read back, or one that could stop his agents with no way back. One agent that didn't make it reads the diff, with one sentence per concern, and runs nothing.

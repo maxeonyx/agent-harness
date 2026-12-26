@@ -32,6 +32,7 @@
 # What it tells the engineer, at each press, of the last day: everything
 # dev/signals finds but the provider's own errors (an outage of its), more
 # than 5 defunct children, the disk over 85%, a failed unit of the harness's,
+# no backup passed for 36 hours where dev/backup is installed,
 # three failed probes in a row of the face (or 30 of the tunnel: a shorter
 # one is a network's blip), three failed presses in an hour, this script's commands
 # writing to stderr (kept in uptime-probe.err until told), and dev/signals
@@ -133,6 +134,12 @@ signals() {
     # The harness's other units: the follower, dev/reclaim, the compiler cache.
     systemctl --user list-units --failed --plain --no-legend 'harness-*' | grep -vE '^harness-(drive|tell)-' |
       while read -r failed _; do printf 'unit %s\tthe unit %s failed: journalctl --user -u %s\n' "$failed" "$failed" "$failed"; done
+    # Its own unit can't say that its timer is gone. One under way is given its time.
+    if [ -n "$(find "$state/$brain/backed-up" -mmin +2160 2>/dev/null)" ] &&
+      [ "$(systemctl --user show -p ActiveState --value "harness-$brain-backup.service")" != activating ]; then
+      printf 'backup %s\tno backup of %s has passed since %s: dev/backup, systemctl --user list-timers harness-%s-backup.timer, journalctl --user -u harness-%s-backup\n' \
+        "$day" "$brain" "$(date -r "$state/$brain/backed-up" '+%F %T %Z')" "$brain" "$brain"
+    fi
     outages | awk -v since="$(date -d '1 day ago' '+%F %T')" -v key="outage $day" '
       $4 " " $5 >= since && ($6 >= 30 || $6 >= 3 && !/face=200\/[0-9]+ms dictation=true/) { print key "\tit failed its probes from " $0 }' | tail -n 1
     tail -n 360 "$log" | awk -v key="press $day" '
