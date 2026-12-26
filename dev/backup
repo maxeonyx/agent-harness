@@ -11,7 +11,8 @@
 #
 # # Restoring
 #
-# On this machine, `dev/backup NAME restore OUT`. It takes the newest;
+# On this machine, `dev/backup NAME restore OUT`, 72 minutes for 13 GB on
+# 26 Dec 2026. It takes the newest;
 # `restic snapshots` lists the others. Then, with the brain stopped, OUT
 # takes the place of ~/.local/share/agent-harness/NAME/brain.sqlite, and the
 # files beside it named brain.sqlite-* go: they are the old one's.
@@ -27,7 +28,9 @@
 #      units, whose ExecStart has the brain's flags, and the pages
 #   4. dev/serve NAME PORT FLAG..., then Max signs in to Claude on its page,
 #      then dev/serve NAME PORT --follow, dev/uptime-probe install NAME and
-#      dev/backup NAME install
+#      dev/backup NAME install. With no seeds, its first start folds every
+#      record, which took 4 minutes: dev/serve may give up waiting before it
+#      serves, and the unit goes on
 #
 # # What is kept
 #
@@ -113,7 +116,7 @@ run() {
     restic backup --tag files ~/agent-harness-workspace/pages "$units"/harness-*
     # A run cut short leaves its lock, which would refuse what follows.
     restic unlock
-    restic forget --group-by tags --keep-daily 7 --prune --max-unused 0
+    restic forget --group-by tags --keep-within-daily 7d --prune --max-unused 0
     restic check
     touch "$passed"
 }
@@ -121,6 +124,7 @@ run() {
 restore() {
     [[ $# -eq 1 ]] || die "$usage"
     [[ ! -e $1 ]] || die "$1 exists: name a new file"
+    mkdir -p "$(dirname "$1")"
     # Cut short, it has no COMMIT, and leaves a database with nothing in it.
     restic dump --tag records latest brain.sql | (umask 077 && sqlite3 -bail "$1")
     [[ $(sqlite3 "$1" "PRAGMA integrity_check") == ok ]] || die "$1 is damaged"
